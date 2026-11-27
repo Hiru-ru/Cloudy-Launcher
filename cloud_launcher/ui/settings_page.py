@@ -62,6 +62,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QMessageBox,
     QPushButton,
     QScrollArea,
     QStackedWidget,
@@ -72,7 +73,9 @@ from PySide6.QtWidgets import (
 
 from .. import constants as C
 from .. import wallpaper as wallpaper_mod
+from ..i18n import LANG_SYSTEM, t
 from ..music_player import current_music_path
+from ..backup_manager import BackupManager
 from .appearance import appearance
 from .card_widget import Card
 from .frosted_backdrop import backdrop, cover_rect
@@ -207,10 +210,14 @@ class LabeledSwitch(QWidget):
         label.setProperty("switchLabel", True)
         row.addWidget(label)
         row.addStretch(1)
+        self._label = label
 
         self.switch = SwitchButton()
         self.switch.toggled.connect(self.toggled.emit)
         row.addWidget(self.switch)
+
+    def set_text(self, text: str) -> None:
+        self._label.setText(text)
 
     def set_value(self, value: bool) -> None:
         self.switch.setChecked(bool(value))
@@ -248,6 +255,12 @@ class SegmentedGroup(QWidget):
         if btn is not None:
             btn.setChecked(True)
 
+    def set_button_text(self, key: str, text: str) -> None:
+        """更新某个分段按钮的显示文案（语言切换时重译用）。"""
+        btn = self._buttons.get(key)
+        if btn is not None:
+            btn.setText(text)
+
     def value(self) -> str:
         checked = self._group.checkedButton()
         for key, btn in self._buttons.items():
@@ -282,6 +295,19 @@ def _build_sample_background(w: int, h: int) -> QPixmap:
     return pix
 
 
+# 玻璃档位 -> i18n key（标签 / 悬停说明）
+_GLASS_LABEL_KEYS = {
+    C.GLASS_MODE_FROST: "settings.glass_frost",
+    C.GLASS_MODE_CLEAR: "settings.glass_clear",
+    C.GLASS_MODE_NORMAL: "settings.glass_normal",
+}
+_GLASS_TIP_KEYS = {
+    C.GLASS_MODE_FROST: "settings.glass_frost_tip",
+    C.GLASS_MODE_CLEAR: "settings.glass_clear_tip",
+    C.GLASS_MODE_NORMAL: "settings.glass_normal_tip",
+}
+
+
 class GlassPreviewButton(QAbstractButton):
     """单个玻璃档位的小窗预览：壁纸底 + 该模式面板效果，可点选。
 
@@ -314,7 +340,7 @@ class GlassPreviewButton(QAbstractButton):
     def _show_tooltip(self) -> None:
         QToolTip.showText(
             self.mapToGlobal(self.rect().center()),
-            C.GLASS_PREVIEW_TOOLTIPS.get(self.mode, ""),
+            t(_GLASS_TIP_KEYS.get(self.mode, "")),
             self,
         )
 
@@ -357,7 +383,7 @@ class GlassPreviewButton(QAbstractButton):
         painter.drawText(
             QRectF(0, canvas_h, self.width(), 22),
             Qt.AlignCenter,
-            C.GLASS_MODE_LABELS[self.mode],
+            t(_GLASS_LABEL_KEYS[self.mode]),
         )
         painter.end()
 
@@ -573,19 +599,19 @@ class MusicHoverRow(QWidget):
         row.addStretch(1)
 
         # 无歌曲时的常驻添加按钮。
-        self._add_btn = QPushButton("添加音乐")
+        self._add_btn = QPushButton(t("settings.add_music"))
         self._add_btn.setProperty("ghostAction", True)
         self._add_btn.setCursor(Qt.PointingHandCursor)
         self._add_btn.clicked.connect(self.addRequested.emit)
         row.addWidget(self._add_btn)
 
-        self._readd_btn = QPushButton("重新添加")
+        self._readd_btn = QPushButton(t("settings.readd_music"))
         self._readd_btn.setProperty("ghostAction", True)
         self._readd_btn.setCursor(Qt.PointingHandCursor)
         self._readd_btn.clicked.connect(self.addRequested.emit)
         row.addWidget(self._readd_btn)
 
-        self._delete_btn = QPushButton("删除")
+        self._delete_btn = QPushButton(t("settings.delete"))
         self._delete_btn.setProperty("ghostAction", True)
         self._delete_btn.setProperty("danger", True)
         self._delete_btn.setCursor(Qt.PointingHandCursor)
@@ -629,6 +655,11 @@ class MusicHoverRow(QWidget):
             self._set_hover_visible(False)
             self._add_btn.setVisible(True)
 
+    def retranslate(self) -> None:
+        self._add_btn.setText(t("settings.add_music"))
+        self._readd_btn.setText(t("settings.readd_music"))
+        self._delete_btn.setText(t("settings.delete"))
+
 
 # ---------------------------------------------------------------------------
 # 个性化页
@@ -664,6 +695,7 @@ class PersonalizationPage(QWidget):
         self._build_brand_section()
         self._build_music_section()
         self._build_animation_section()
+        self._build_language_section()
         self._list_layout.addStretch(1)
 
         scroll.setWidget(list_widget)
@@ -671,7 +703,8 @@ class PersonalizationPage(QWidget):
 
     # ---- 1) 玻璃风格 ----
     def _build_glass_section(self) -> None:
-        card = Card("玻璃风格")
+        card = Card(t("settings.glass_title"))
+        self._glass_card = card
         self._glass_group = GlassPreviewGroup()
         self._glass_group.set_value(self._config.get("glass_mode"))
         self._glass_group.valueChanged.connect(self._host.set_glass_mode)
@@ -680,7 +713,8 @@ class PersonalizationPage(QWidget):
 
     # ---- 2) 七色染色 ----
     def _build_tint_section(self) -> None:
-        card = Card("背景和导航栏调色盘")
+        card = Card(t("settings.tint_title"))
+        self._tint_card = card
 
         self._bg_row = SwatchRow()
         self._bg_row.set_value(self._config.get("bg_tint"))
@@ -695,12 +729,14 @@ class PersonalizationPage(QWidget):
 
     # ---- 3) 壁纸导入与选择 ----
     def _build_wallpaper_section(self) -> None:
-        card = Card("壁纸导入和选择")
+        card = Card(t("settings.wallpaper_title"))
+        self._wallpaper_card = card
 
         action_row = QWidget()
         action_layout = QHBoxLayout(action_row)
         action_layout.setContentsMargins(0, 0, 0, 0)
-        import_btn = QPushButton("导入壁纸")
+        import_btn = QPushButton(t("settings.import_wallpaper"))
+        self._import_wallpaper_btn = import_btn
         import_btn.setProperty("ghostAction", True)
         import_btn.setCursor(Qt.PointingHandCursor)
         import_btn.clicked.connect(self._on_import_wallpaper)
@@ -729,7 +765,7 @@ class PersonalizationPage(QWidget):
         self._wallpaper_thumbs.clear()
 
         # 默认档：空白缩略图（不渲染任何壁纸画面，避免与导入壁纸重复）。
-        self._add_thumb(C.WALLPAPER_DEFAULT_KEY, "默认（空白）", None)
+        self._add_thumb(C.WALLPAPER_DEFAULT_KEY, t("settings.wallpaper_default"), None)
         for filename in wallpaper_mod.list_wallpapers():
             pix, _ = wallpaper_mod.load_named_wallpaper(filename)
             self._add_thumb(filename, filename, pix)
@@ -760,7 +796,7 @@ class PersonalizationPage(QWidget):
         if len(wallpaper_mod.list_wallpapers()) >= C.WALLPAPER_MAX_COUNT:
             return
         path, _ = self._get_open_file(
-            "选择壁纸图片",
+            t("settings.dialog_wallpaper"),
             "图片文件 (*.png *.jpg *.jpeg *.webp *.bmp)",
         )
         if not path:
@@ -775,14 +811,15 @@ class PersonalizationPage(QWidget):
 
     # ---- 4) Logo / 名字显隐 ----
     def _build_brand_section(self) -> None:
-        card = Card("Logo 和名字")
+        card = Card(t("settings.brand_title"))
+        self._brand_card = card
 
         # 两个开关是显隐语义：Logo 关闭=整个隐藏 Logo；名字关闭=隐藏名字。
-        self._logo_switch = LabeledSwitch("Logo")
+        self._logo_switch = LabeledSwitch(t("settings.logo_label"))
         self._logo_switch.toggled.connect(self._on_logo_visible_toggled)
         card.add_widget(self._logo_switch)
 
-        self._name_switch = LabeledSwitch("名字")
+        self._name_switch = LabeledSwitch(t("settings.name_label"))
         self._name_switch.toggled.connect(self._on_name_visible_toggled)
         card.add_widget(self._name_switch)
 
@@ -791,7 +828,8 @@ class PersonalizationPage(QWidget):
         logo_layout = QHBoxLayout(logo_row)
         logo_layout.setContentsMargins(0, 0, 0, 0)
         logo_layout.addStretch(1)
-        logo_btn = QPushButton("导入 Logo")
+        logo_btn = QPushButton(t("settings.import_logo"))
+        self._import_logo_btn = logo_btn
         logo_btn.setProperty("ghostAction", True)
         logo_btn.setCursor(Qt.PointingHandCursor)
         logo_btn.clicked.connect(self._on_import_logo)
@@ -805,7 +843,7 @@ class PersonalizationPage(QWidget):
         self._name_field = QLineEdit()
         self._name_field.setObjectName("customNameField")
         self._name_field.setText(self._config.get("custom_name", ""))
-        self._name_field.setPlaceholderText("输入新的名字")
+        self._name_field.setPlaceholderText(t("settings.name_placeholder"))
         self._name_field.editingFinished.connect(
             lambda: self._host.set_custom_name(self._name_field.text())
         )
@@ -840,7 +878,7 @@ class PersonalizationPage(QWidget):
 
     def _on_import_logo(self) -> None:
         path, _ = self._get_open_file(
-            "选择 logo 图片",
+            t("settings.dialog_logo"),
             "图片文件 (*.png *.jpg *.jpeg *.webp *.bmp *.ico)",
         )
         if not path:
@@ -863,7 +901,8 @@ class PersonalizationPage(QWidget):
 
     # ---- 5) 背景音乐 ----
     def _build_music_section(self) -> None:
-        card = Card("背景音乐设置")
+        card = Card(t("settings.music_title"))
+        self._music_card = card
 
         self._music_row = MusicHoverRow()
         self._music_row.addRequested.connect(self._on_add_music)
@@ -875,7 +914,7 @@ class PersonalizationPage(QWidget):
 
     def _on_add_music(self) -> None:
         path, _ = self._get_open_file(
-            "选择一首背景音乐",
+            t("settings.dialog_music"),
             "音频文件 (*.mp3 *.wav *.ogg *.m4a *.flac *.aac)",
         )
         if path:
@@ -889,9 +928,10 @@ class PersonalizationPage(QWidget):
 
     # ---- 6) 动画总开关 ----
     def _build_animation_section(self) -> None:
-        card = Card("动画效果")
+        card = Card(t("settings.animation_title"))
+        self._animation_card = card
 
-        self._anim_switch = LabeledSwitch("苹果动画（Q弹效果）")
+        self._anim_switch = LabeledSwitch(t("settings.animation_label"))
         self._anim_switch.set_value(self._config.get("animations_enabled", True))
         self._anim_switch.toggled.connect(self._host.set_animations_enabled)
         card.add_widget(self._anim_switch)
@@ -902,6 +942,65 @@ class PersonalizationPage(QWidget):
         self._anim_switch.set_value(
             self._config.get("animations_enabled", True)
         )
+
+    # ---- 7) 语种切换（位于个性化最下面）----
+    def _build_language_section(self) -> None:
+        card = Card(t("language.title"))
+        self._lang_card = card
+
+        self._lang_group = SegmentedGroup([
+            (LANG_SYSTEM, t("language.system")),
+            ("zh_CN", t("language.zh_CN")),
+            ("en_US", t("language.en_US")),
+            ("zh_TW", t("language.zh_TW")),
+        ])
+        self._lang_group.set_value(self._config.get("language", LANG_SYSTEM))
+        self._lang_group.valueChanged.connect(self._host.set_language)
+        card.add_widget(self._lang_group)
+
+        self._lang_hint = QLabel(t("language.hint"))
+        self._lang_hint.setProperty("sectionHint", True)
+        self._lang_hint.setWordWrap(True)
+        card.add_widget(self._lang_hint)
+
+        self._list_layout.addWidget(card)
+
+    def retranslate(self) -> None:
+        """语言切换时重建全部卡片的文案。"""
+        # 六张个性化卡片标题
+        self._glass_card.set_title(t("settings.glass_title"))
+        self._tint_card.set_title(t("settings.tint_title"))
+        self._wallpaper_card.set_title(t("settings.wallpaper_title"))
+        self._brand_card.set_title(t("settings.brand_title"))
+        self._music_card.set_title(t("settings.music_title"))
+        self._animation_card.set_title(t("settings.animation_title"))
+
+        # 玻璃预览档位标签 / 悬停说明（重绘按钮）
+        self._glass_group.refresh()
+
+        # 壁纸：导入按钮 + 缩略图（默认档 tooltip 随语言）
+        self._import_wallpaper_btn.setText(t("settings.import_wallpaper"))
+        self._reload_wallpaper_thumbs()
+
+        # 品牌：两个开关 + 导入按钮 + 名字占位
+        self._logo_switch.set_text(t("settings.logo_label"))
+        self._name_switch.set_text(t("settings.name_label"))
+        self._import_logo_btn.setText(t("settings.import_logo"))
+        self._name_field.setPlaceholderText(t("settings.name_placeholder"))
+
+        # 音乐行按钮
+        self._music_row.retranslate()
+
+        # 动画开关
+        self._anim_switch.set_text(t("settings.animation_label"))
+
+        # 语种切换卡片
+        self._lang_card.set_title(t("language.title"))
+        self._lang_group.set_button_text(LANG_SYSTEM, t("language.system"))
+        self._lang_group.set_button_text("zh_CN", t("language.zh_CN"))
+        self._lang_group.set_button_text("en_US", t("language.en_US"))
+        self._lang_group.set_button_text("zh_TW", t("language.zh_TW"))
+        self._lang_hint.setText(t("language.hint"))
 
     # ---- 文件选择对话框 ----
     def _get_open_file(self, caption: str, flt: str) -> tuple[str, str]:
@@ -917,8 +1016,120 @@ class PersonalizationPage(QWidget):
         return names[0], dialog.selectedNameFilter()
 
 
+class BackupPage(QWidget):
+    """备份与回滚独立子页：通用备份会话列表 + 一键回滚（v1.6.3.0 从个性化页拆出）。"""
+
+    def __init__(self, config, host, parent=None) -> None:
+        super().__init__(parent)
+        self._config = config
+        self._host = host
+        self.setObjectName("backup-page")
+
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+
+        scroll = QScrollArea()
+        scroll.setObjectName("settingsScroll")
+        scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        # 右侧宽滚动条彻底删除：永不显示，滚轮仍可滚动。
+        scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+
+        list_widget = QWidget()
+        list_widget.setObjectName("settingsList")
+        self._list_layout = QVBoxLayout(list_widget)
+        self._list_layout.setContentsMargins(4, 4, 4, 4)
+        self._list_layout.setSpacing(12)
+
+        self._build_backup_section()
+        self._list_layout.addStretch(1)
+
+        scroll.setWidget(list_widget)
+        outer.addWidget(scroll)
+
+    def _build_backup_section(self) -> None:
+        card = Card(t("repair.backup_title"))
+        self._backup_card = card
+
+        hint = QLabel(t("repair.backup_hint"))
+        hint.setProperty("sectionHint", True)
+        hint.setWordWrap(True)
+        card.add_widget(hint)
+
+        # 备份列表容器：刷新时清空重建，避免重复登记。
+        self._backup_box = QWidget()
+        self._backup_layout = QVBoxLayout(self._backup_box)
+        self._backup_layout.setContentsMargins(0, 0, 0, 0)
+        self._backup_layout.setSpacing(8)
+        card.add_widget(self._backup_box)
+
+        self._empty_label = QLabel(t("repair.no_backups"))
+        self._empty_label.setProperty("sectionHint", True)
+        card.add_widget(self._empty_label)
+
+        self._list_layout.addWidget(card)
+        self.refresh_backups()
+
+    def refresh_backups(self) -> None:
+        """重新读取备份会话并重建列表（回滚后 / 语言切换时调用）。"""
+        while self._backup_layout.count():
+            item = self._backup_layout.takeAt(0)
+            widget = item.widget()
+            if widget is not None:
+                widget.deleteLater()
+        sessions = BackupManager().list_sessions()
+        self._empty_label.setVisible(not sessions)
+        for session in sessions:
+            self._backup_layout.addWidget(self._build_backup_row(session))
+
+    def _build_backup_row(self, session: dict) -> QWidget:
+        row = QFrame()
+        layout = QHBoxLayout(row)
+        layout.setContentsMargins(0, 0, 0, 0)
+        label = session.get("label") or ""
+        # 系统标签存语言键，显示时按当前语言翻译；自由文本摘要未命中则原样显示。
+        display_label = t(label) if label else "—"
+        text = "%s · %s · %d" % (
+            session.get("created_at", ""),
+            display_label,
+            session.get("file_count", 0))
+        name = QLabel(text)
+        name.setWordWrap(True)
+        layout.addWidget(name, 1)
+
+        button = QPushButton(t("repair.rollback"))
+        button.setProperty("modeButton", True)
+        button.setFixedHeight(32)
+        button.setCursor(Qt.PointingHandCursor)
+        button.clicked.connect(
+            lambda _checked=False, sid=session.get("id"):
+                self._on_rollback(sid))
+        layout.addWidget(button)
+        return row
+
+    def _on_rollback(self, session_id: str) -> None:
+        result = BackupManager().rollback(session_id)
+        self.refresh_backups()
+        if result.get("failed"):
+            QMessageBox.warning(
+                self, C.APP_FULL_NAME,
+                "%s\n%s" % (
+                    t("repair.rollback_succeeded",
+                      n=result.get("count", 0)),
+                    result["failed"]))
+            return
+        QMessageBox.information(
+            self, C.APP_FULL_NAME,
+            t("repair.rollback_succeeded", n=result.get("count", 0)))
+
+    def retranslate(self) -> None:
+        """语言切换时刷新备份卡片标题并重建列表文案。"""
+        self._backup_card.set_title(t("repair.backup_title"))
+        self.refresh_backups()
+
+
 # ---------------------------------------------------------------------------
-# 设置页（四标签）
+# 设置页（五标签）
 # ---------------------------------------------------------------------------
 class SettingsPage(QWidget):
     """设置页：顶部子标签栏 + 页面栈。"""
@@ -942,13 +1153,14 @@ class SettingsPage(QWidget):
         self._tab_group = QButtonGroup(self)
         self._tab_buttons: dict[str, QPushButton] = {}
         tab_defs = [
-            ("personalization", "个性化"),
-            ("launch", "启动"),
-            ("pet", "桌宠"),
-            ("ai", "AI"),
+            ("personalization", "settings.tab_personalization"),
+            ("launch", "settings.tab_launch"),
+            ("pet", "settings.tab_pet"),
+            ("ai", "settings.tab_ai"),
+            ("backup", "settings.tab_backup"),
         ]
-        for key, text in tab_defs:
-            btn = QPushButton(text)
+        for key, label_key in tab_defs:
+            btn = QPushButton(t(label_key))
             btn.setProperty("categoryTab", True)
             btn.setCheckable(True)
             btn.setCursor(Qt.PointingHandCursor)
@@ -971,6 +1183,9 @@ class SettingsPage(QWidget):
         self.stack.addWidget(self.pet_page)
         self.ai_page = AiSettingsPage(config, host)
         self.stack.addWidget(self.ai_page)
+        # 备份与回滚：v1.6.3.0 从个性化页拆出的独立子页。
+        self.backup_page = BackupPage(config, host)
+        self.stack.addWidget(self.backup_page)
         root.addWidget(self.stack, 1)
 
         first_btn = self._tab_buttons["personalization"]
@@ -980,7 +1195,7 @@ class SettingsPage(QWidget):
 
     def _on_tab_clicked(self, button: QAbstractButton) -> None:
         for index, key in enumerate(
-            ("personalization", "launch", "pet", "ai")
+            ("personalization", "launch", "pet", "ai", "backup")
         ):
             if self._tab_buttons[key] is button:
                 # 同步 categoryActive 属性，驱动选中态 QSS。
@@ -1009,3 +1224,12 @@ class SettingsPage(QWidget):
 
     def refresh_previews(self) -> None:
         self.personalization_page._glass_group.refresh()
+
+    def retranslate(self) -> None:
+        """语言切换时重建顶部子标签栏文案（子页面由各自 retranslate 处理）。"""
+        self._tab_buttons["personalization"].setText(
+            t("settings.tab_personalization"))
+        self._tab_buttons["launch"].setText(t("settings.tab_launch"))
+        self._tab_buttons["pet"].setText(t("settings.tab_pet"))
+        self._tab_buttons["ai"].setText(t("settings.tab_ai"))
+        self._tab_buttons["backup"].setText(t("settings.tab_backup"))

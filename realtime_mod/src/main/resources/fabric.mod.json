@@ -1,0 +1,27 @@
+{
+  "schemaVersion": 1,
+  "id": "cly-realtime",
+  "version": "${version}",
+  "name": "CLY Realtime Translation",
+  "description": "Cloudy Launcher realtime translation client. Sends chat and GUI text to the local translation gateway and renders the translated text in place.",
+  "authors": [
+    "Cloudy Launcher"
+  ],
+  "contact": {},
+  "license": "MIT",
+  "environment": "client",
+  "entrypoints": {
+    "client": [
+      "com.cly.realtime.ClyRealtimeClient"
+    ]
+  },
+  "mixins": [
+    "cly-realtime.mixins.json"
+  ],
+  "depends": {
+    "fabricloader": ">=0.16.0",
+    "minecraft": "~1.21.1",
+    "java": ">=21",
+    "fabric-api": "*"
+  }
+}

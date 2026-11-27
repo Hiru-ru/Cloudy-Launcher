@@ -49,6 +49,11 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
                         help="glass theme: frost/clear/normal (optional)")
     parser.add_argument("--anchor", default="",
                         help="launcher global geometry x,y,w,h for centering")
+    # 联网开关与目标 MC 版本：启动器透传，决定是否拉官方语言文件 / Wiki 术语。
+    parser.add_argument("--web-search", action="store_true",
+                        help="enable online official lang + wiki lookup")
+    parser.add_argument("--mc-version", default="",
+                        help="target Minecraft version id for official lang")
     return parser.parse_args(argv)
 
 
@@ -83,7 +88,9 @@ def main(argv: list[str] | None = None) -> int:
 
     anchor = parse_anchor(args.anchor)
     window = AiWindow(game_dir=args.game_dir, output_dir=args.output_dir,
-                      theme=args.theme, anchor=anchor)
+                      theme=args.theme, anchor=anchor,
+                      web_search_enabled=args.web_search,
+                      mc_version=args.mc_version)
     window.show()
     return app.exec()
 

@@ -33,11 +33,13 @@
 - **修改**：按第三张图做实——加载器增删、互斥不兼容置灰、点「开始修改」真正重跑加载器
   下载 / 处理器链并更新版本（见 :class:`~cloud_launcher.ui.version_modify_worker.VersionModifyWorker`）。
 """
+import ctypes
 import os
 import shutil
+from ctypes import wintypes
 from datetime import datetime, timedelta, timezone
 
-from PySide6.QtCore import Qt, Signal, QPoint
+from PySide6.QtCore import Qt, Signal, QPoint, QTimer
 from PySide6.QtGui import QFontMetrics, QIcon, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
@@ -65,6 +67,8 @@ from PySide6.QtWidgets import (
 from .. import constants as C
 from .. import ai_controller
 from .. import game_dirs
+from .. import hardware_probe as hp
+from .. import grade_selector as gsel
 from .. import java_runtime
 from .. import version_content
 from .. import version_meta
@@ -82,6 +86,10 @@ from .launch_settings_page import (
 from .loader_probe_worker import LoaderProbeWorker
 from .settings_page import SwitchButton
 from .version_meta_worker import VersionMetaWorker
+from .ai_translate_dialog import AiTranslateDialog
+from ..translation.cloud_worker import CloudAiWorker
+from ..translation.provider_store import ProviderStore
+from ..translation import tconstants as TC
 from .version_modify_worker import VersionModifyWorker
 
 # 分区顺序即导航顺序与内容栈下标顺序；首项文案必须是「概览」。
@@ -213,12 +221,15 @@ class _GlassDialog(QDialog):
     def showEvent(self, event) -> None:  # noqa: N802 (Qt 重写约定)
         # 首次显示前抓取父窗口真实渲染（独立顶层窗不会被抓进其自身 grab），让卡片
         # 真正模糊后方内容，无壁纸时也不会叠字，且不做白板。
-        if not self._live_captured and self._live_ref is not None:
-            clear_pix, blur_pix = capture_live_backdrop(self._live_ref)
-            self.card.set_live_backdrop(clear_pix, blur_pix, self._live_ref)
-            self._live_captured = True
-        self._center_over_reference()
-        super().showEvent(event)
+        try:
+            if not self._live_captured and self._live_ref is not None:
+                clear_pix, blur_pix = capture_live_backdrop(self._live_ref)
+                self.card.set_live_backdrop(clear_pix, blur_pix, self._live_ref)
+                self._live_captured = True
+            self._center_over_reference()
+            super().showEvent(event)
+        except Exception:  # noqa: BLE001
+            raise
 
     def _center_over_reference(self) -> None:
         """居中到父窗口客户区并限制在其边界内，避免卡片超出快照范围出现无内容黑边。"""
@@ -266,6 +277,29 @@ def _dialog_button(text: str, primary: bool = False) -> QPushButton:
     button.setMinimumWidth(96)
     button.setCursor(Qt.PointingHandCursor)
     return button
+
+
+_user32 = ctypes.windll.user32
+_EnumWindowsProc = ctypes.WINFUNCTYPE(ctypes.c_bool, wintypes.HWND, wintypes.LPARAM)
+_user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+_user32.GetWindowTextLengthW.argtypes = [wintypes.HWND]
+
+
+def _list_ai_main_hwnds() -> set:
+    """枚举当前可见的小云 AI 主窗口 hwnd（标题以「小云 AI v」开头，排除消息框）。"""
+    rows = set()
+
+    def _cb(hwnd, _lp):
+        if _user32.IsWindowVisible(hwnd):
+            n = _user32.GetWindowTextLengthW(hwnd)
+            buf = ctypes.create_unicode_buffer(n + 1)
+            _user32.GetWindowTextW(hwnd, buf, n + 1)
+            if buf.value.startswith("小云 AI v"):
+                rows.add(int(hwnd))
+        return True
+
+    _user32.EnumWindows(_EnumWindowsProc(_cb), 0)
+    return rows
 
 
 class _RenameDialog(_GlassDialog):
@@ -890,6 +924,9 @@ class VersionSettingsPage(QWidget):
         self._modify_worker: VersionModifyWorker | None = None
         self._progress_dialog: _ProgressDialog | None = None
         self._content_dialog: _ContentListDialog | None = None
+        # 云端 AI 翻译（启动器内进程）。
+        self._cloud_worker: CloudAiWorker | None = None
+        self._cloud_dialog: AiTranslateDialog | None = None
 
         self._build_ui()
 
@@ -1070,7 +1107,7 @@ class VersionSettingsPage(QWidget):
         card.add_layout(row)
 
         # AI 翻译入口只放在概览「高级设置」卡（按用户要求，设置分区不再放 AI）。
-        self._ai_translate_btn = QPushButton("AI 翻译（本地离线）")
+        self._ai_translate_btn = QPushButton("AI 翻译")
         self._ai_translate_btn.setProperty("modeButton", True)
         self._ai_translate_btn.setFixedHeight(_ROW_HEIGHT)
         self._ai_translate_btn.setCursor(Qt.PointingHandCursor)
@@ -1078,7 +1115,7 @@ class VersionSettingsPage(QWidget):
         card.add_widget(self._ai_translate_btn)
         ai_hint = QLabel(
             "扫描本版本 mod / 材质包 / 整合包的英文语言文件，生成可在游戏内启用的汉化"
-            "资源包；已有中文自动跳过。须先在「设置 · AI」导入小云 AI。")
+            "资源包；已有中文自动跳过。须先在「设置 · AI」配置大模型或导入小云 AI。")
         ai_hint.setProperty("vsHint", True)
         ai_hint.setWordWrap(True)
         card.add_widget(ai_hint)
@@ -1831,27 +1868,218 @@ class VersionSettingsPage(QWidget):
 
     # ---------- AI 翻译 ---------- #
     def _on_ai_translate(self) -> None:
-        """检查小云 AI 导入状态后，拉起独立程序针对当前版本翻译。"""
+        """按用户在设置·AI 选定的离线等级翻译；硬件跑不动即弹窗拦截、引导重选。"""
         if not self._alias:
             self._show_message("未确定当前版本，无法进行 AI 翻译。")
-            return
-        app_path = self._config.ai_app_path if self._config else ""
-        if not app_path or not os.path.isfile(app_path):
-            self._show_message(
-                "尚未导入小云 AI，无法翻译。请先到「设置 · AI」导入小云 AI 程序。")
             return
         vdir = game_dirs.version_dir(self._alias)
         out_dir = os.path.join(vdir, "resourcepacks")
         os.makedirs(out_dir, exist_ok=True)
-        # 启动器主窗口全局几何，供小云 AI 把卡片居中到启动器正中央。
+
+        providers = ProviderStore()
+        cloud_ready = providers.is_ready()
+        grade_map = self._imported_grade_map()
+        grade = self._resolve_offline_grade(grade_map)
+
+        if grade is not None:
+            if not gsel.can_run_grade(grade):
+                # 所选模型本机跑不动：弹窗阻止，并引导重选可用模型或改用云端。
+                self._show_message(
+                    self._offline_block_message(
+                        grade, grade_map, cloud_ready))
+                return
+            grade_base = (
+                "本次使用 %s（%s · 需 %dGB 内存），在本机运行。"
+                % (grade, TC.GRADE_SIZE_LABEL[grade],
+                   TC.GRADE_RAM_GB[grade]))
+            if self._config.web_search_enabled:
+                # 联网模式：明确告知当前走联网搜索，核对官方译名，结果更准。
+                grade_notice = (
+                    grade_base +
+                    "当前【联网搜索】已开启，将联网拉取官方语言文件与 Minecraft Wiki "
+                    "术语核对译名，翻译更准确。确认现在开始翻译吗？")
+            else:
+                # 离线模式：明确告知离线可能不准，由用户决定是否仍要翻译。
+                grade_notice = (
+                    grade_base +
+                    "当前为【离线模式】，无法联网核对官方译名，离线翻译可能不准确。"
+                    "你是否还要翻译？")
+            # 离线必须确认；联网沿用后端提醒开关。
+            need_confirm = (
+                (not self._config.web_search_enabled)
+                or self._config.ai_backend_remind)
+            if need_confirm and not self._confirm_backend(grade_notice):
+                return
+            self._launch_offline(grade_map[grade], vdir, out_dir)
+            return
+
+        if cloud_ready:
+            message = (
+                "本次使用云端大模型，按接口用量计费，可能产生费用。"
+                "确认现在开始翻译吗？")
+            if not self._confirm_backend(message):
+                return
+            self._start_cloud_translate(providers, vdir, out_dir)
+            return
+
+        # 无可用离线且无云端：区分「导入了但跑不动」与「完全没配置」。
+        if grade_map:
+            _blocked, reason = gsel.choose_grade(grade_map)
+            self._show_message(reason or "本机无法运行已导入的小云 AI。")
+        else:
+            self._show_message(
+                "尚未配置 AI 翻译后端。请先在「设置 · AI」中添加大模型或导入小云 AI。")
+
+    def _resolve_offline_grade(self, grade_map: dict):
+        """确定本次离线等级：优先用户手动选定，无效则在已导入等级里按顺序兜底。"""
+        if not grade_map:
+            return None
+        selected = self._config.selected_grade
+        if selected in grade_map:
+            return selected
+        for grade in TC.GRADE_KEYS:
+            if grade in grade_map:
+                return grade
+        return None
+
+    def _offline_block_message(self, grade: str, grade_map: dict,
+                               cloud_ready: bool) -> str:
+        """硬件不足拦截文案：说明门槛，并给出重选可用模型 / 改用云端的路径。"""
+        head = (
+            "本机物理内存约 %s，不足以运行所选模型「%s · %s」（需 %dGB 内存），"
+            "已阻止启动，无法开始翻译。"
+            % (hp.format_mb(hp.physical_memory_mb()), grade,
+               TC.GRADE_SIZE_LABEL[grade], TC.GRADE_RAM_GB[grade]))
+        usable = [g for g in grade_map if g != grade and gsel.can_run_grade(g)]
+        tips = []
+        if usable:
+            names = "、".join(
+                "%s（%s）" % (g, TC.GRADE_SIZE_LABEL[g]) for g in usable)
+            tips.append("请在「设置 · AI」的下拉框重新选择 %s 后再翻译。" % names)
+        if cloud_ready:
+            tips.append("也可以直接使用云端大模型翻译。")
+        if not tips:
+            tips.append("请先导入更低等级的小云 AI，或添加云端大模型后再翻译。")
+        return head + "\n" + "\n".join(tips)
+
+    def _imported_grade_map(self) -> dict:
+        """返回 {等级: 路径}，只保留实际存在的文件；旧版单文件路径并入三级兼容。"""
+        result = {}
+        if not self._config:
+            return result
+        for grade in TC.GRADE_KEYS:
+            gpath = self._config.grade_path(grade)
+            if gpath and os.path.isfile(gpath):
+                result[grade] = gpath
+        legacy = self._config.ai_app_path
+        if legacy and os.path.isfile(legacy) and TC.GRADE_3 not in result:
+            result[TC.GRADE_3] = legacy
+        return result
+
+    def _confirm_backend(self, message: str) -> bool:
+        dialog = _GlassDialog("AI 翻译", self, min_width=360)
+        label = QLabel(message)
+        label.setWordWrap(True)
+        label.setProperty("vsHint", True)
+        dialog.add_widget(label)
+        ok = _dialog_button("继续", primary=True)
+        cancel = _dialog_button("取消")
+        ok.clicked.connect(dialog.accept)
+        cancel.clicked.connect(dialog.reject)
+        dialog.button_row([cancel, ok])
+        return dialog.exec() == QDialog.Accepted
+
+    def _launch_offline(self, app_path: str, vdir: str,
+                        out_dir: str) -> None:
         g = self.window().geometry()
         anchor = (g.x(), g.y(), g.width(), g.height())
+        before = _list_ai_main_hwnds()
         try:
-            ai_controller.launch_ai(
+            proc = ai_controller.launch_ai(
                 app_path, game_dir=vdir, output_dir=out_dir,
-                theme=appearance.glass_mode, anchor=anchor)
+                theme=appearance.glass_mode, anchor=anchor,
+                web_search=self._config.web_search_enabled,
+                mc_version=self._mc_version)
         except OSError as exc:
             self._show_message(f"小云 AI 启动失败：{exc}")
+            return
+        self._show_launching_hint(proc, before)
+
+        # 跨进程实时同步启动器几何：独立小云进程据此让小胶囊跟随移动，
+        # 不再只依赖启动瞬间的静态锚点。进程退出即停止。
+        ai_controller.write_anchor_file(out_dir, anchor)
+        anchor_timer = QTimer(self)
+
+        def _sync_anchor():
+            if proc.poll() is not None:
+                anchor_timer.stop()
+                return
+            gg = self.window().geometry()
+            ai_controller.write_anchor_file(
+                out_dir, (gg.x(), gg.y(), gg.width(), gg.height()))
+
+        anchor_timer.timeout.connect(_sync_anchor)
+        anchor_timer.start(300)
+        self._anchor_timer = anchor_timer
+
+    def _show_launching_hint(self, proc, before: set) -> None:
+        """拉起后立即给出非模态提示；小云主窗口出现或进程退出时自动关闭。"""
+        dialog = _GlassDialog("小云 AI 启动中", self, min_width=360)
+        label = QLabel(
+            "小云 AI 正在启动，冷启动约需 10-20 秒，窗口稍后会自动弹出，"
+            "期间请勿重复点击。")
+        label.setWordWrap(True)
+        label.setProperty("vsHint", True)
+        dialog.add_widget(label)
+        ok = _dialog_button("知道了", primary=True)
+        ok.clicked.connect(dialog.accept)
+        dialog.button_row([ok])
+        dialog.setModal(False)
+        dialog.show()
+
+        timer = QTimer(self)
+        ticks = {"n": 0}
+
+        def _poll():
+            if not dialog.isVisible():
+                timer.stop()
+                return
+            if _list_ai_main_hwnds() - before:
+                timer.stop()
+                dialog.accept()
+                return
+            if proc.poll() is not None:
+                timer.stop()
+                dialog.accept()
+                self._show_message("小云 AI 启动失败或被取消，请重试。")
+                return
+            ticks["n"] += 1
+            if ticks["n"] > 133:  # 约 40 秒兜底，避免悬挂
+                timer.stop()
+                dialog.accept()
+
+        timer.timeout.connect(_poll)
+        timer.start(300)
+        self._launch_hint = dialog
+        self._launch_timer = timer
+
+    def _start_cloud_translate(self, providers, vdir: str, out_dir: str) -> None:
+        """构造云端 worker 与毛玻璃进度弹窗并模态运行。"""
+        if self._cloud_worker is not None and self._cloud_worker.isRunning():
+            self._show_message("已有 AI 翻译任务正在进行。")
+            return
+        worker = CloudAiWorker(
+            vdir, providers, out_dir, "Cloudy-AI-Translation", parent=self)
+        dialog = AiTranslateDialog(worker, self)
+        self._cloud_worker = worker
+        self._cloud_dialog = dialog
+        dialog.exec()
+        # 弹窗关闭后确保线程结束并释放引用。
+        if worker.isRunning():
+            worker.request_cancel()
+            worker.wait(5000)
+        self._cloud_worker = None
+        self._cloud_dialog = None
 
     # ---------- 工具 ---------- #
     def _show_message(self, message: str) -> None:

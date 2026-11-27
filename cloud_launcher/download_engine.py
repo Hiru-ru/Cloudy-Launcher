@@ -17,32 +17,40 @@
 # You should have received a copy of the GNU General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-"""分块并发下载引擎：纯 Python 标准库 ``urllib`` + ``concurrent.futures`` + ``threading``。
+"""分块并发下载引擎：纯 Python 标准库 keep-alive 连接池（:mod:`http_pool`）+
+``concurrent.futures`` + ``threading``。
 
-v1.2.11.0 新增。红线：不引入 ``requests`` / ``aiohttp`` 等第三方 HTTP 库；HTTP 请求头
-User-Agent 保持纯 ASCII（urllib 按 latin-1 编码请求头，中文会直接抛 UnicodeEncodeError）。
+v1.2.11.0 新增；v1.4.7.9 把底层 HTTP 客户端从 ``urllib``（每次新建连接）切换为
+:class:`~cloud_launcher.http_pool.ConnectionPool`（按 host 复用 keep-alive 长连接、手动跟随
+302）。红线：不引入 ``requests`` / ``aiohttp`` 等第三方 HTTP 库；HTTP 请求头保持纯 ASCII
+（http.client 按 latin-1 编码请求头，非 ASCII 会直接抛 UnicodeEncodeError）。
+
+背景（v1.4.7.9）：BMCLAPI 入口对每个文件 302 跳转到随机志愿者节点（陌生域名），旧的
+urllib 方式每文件都新建连接，在网吧行为管理设备下表现为「短连接 + 陌生域名风暴」，被判定
+异常外联而限流（速度冲高又归零）。连接池复用少量稳定长连接后，网络行为对齐 SJMCL 的
+reqwest 客户端，并叠加智能源切换（BMCL 反复失败则官方 / 阿里云自动提前）。
 
 职责边界：
-- 负责任务级下载、并发调度、进度 / 速度 / 剩余文件统计、主镜像 → 兜底镜像切换、SHA1 校验、
-  原子落盘与中断响应；不解析版本清单、不拼装版本隔离目录（由 ``game_dirs`` 与 worker 负责）。
-- 本轮骨架只承载「版本 JSON」与「客户端 Jar」两类任务；依赖库 / 资源文件任务模型已预留，
-  后续轮次直接构造 :class:`DownloadTask` 投喂即可。
+- 负责任务级下载、并发调度、进度 / 速度 / 剩余文件统计、多源切换、SHA1 校验、原子落盘与
+  中断响应；不解析版本清单、不拼装版本隔离目录（由 ``game_dirs`` 与 worker 负责）。
+- 连接建立、302 跟随、连接复用由 :mod:`http_pool` 负责，本模块只做调度与完整性。
 
-线程数口径（用户要求）：默认 20 线程；预估总内容大于 1GB 自动切 30 线程。
+线程数口径（用户要求）：默认 20 线程；预估总内容大于 1GB 自动切 30 线程，并按物理内存
+与自适应闸门收敛。
 """
 from __future__ import annotations
 
 import concurrent.futures
 import hashlib
+import http.client
 import os
 import shutil
 import threading
 import time
-import urllib.error
-import urllib.request
 from dataclasses import dataclass, field
 
 from . import constants as C
+from .http_pool import ConnectionPool
 
 
 # --------------------------------------------------------------------------- #
@@ -78,13 +86,69 @@ class DownloadStats:
     speed_bps: float = 0.0
 
 
+def physical_memory_bytes() -> int | None:
+    """返回物理内存总量（字节）；探测失败返回 None，调用方按不限制处理。
+
+    Windows 走 ``GlobalMemoryStatusEx``，Linux 读 ``/proc/meminfo``；纯标准库实现。
+    """
+    if os.name == "nt":
+        try:
+            import ctypes
+
+            class _MemoryStatusEx(ctypes.Structure):
+                _fields_ = [
+                    ("dwLength", ctypes.c_ulong),
+                    ("dwMemoryLoad", ctypes.c_ulong),
+                    ("ullTotalPhys", ctypes.c_ulonglong),
+                    ("ullAvailPhys", ctypes.c_ulonglong),
+                    ("ullTotalPageFile", ctypes.c_ulonglong),
+                    ("ullAvailPageFile", ctypes.c_ulonglong),
+                    ("ullTotalVirtual", ctypes.c_ulonglong),
+                    ("ullAvailVirtual", ctypes.c_ulonglong),
+                    ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
+                ]
+
+            stat = _MemoryStatusEx()
+            stat.dwLength = ctypes.sizeof(stat)
+            ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(stat))
+            if stat.ullTotalPhys > 0:
+                return int(stat.ullTotalPhys)
+        except (OSError, AttributeError, ValueError):
+            return None
+        return None
+    try:
+        with open("/proc/meminfo", "r", encoding="ascii") as handle:
+            for line in handle:
+                if line.startswith("MemTotal:"):
+                    return int(line.split()[1]) * 1024
+    except (OSError, ValueError):
+        return None
+    return None
+
+
+# 内存自适应档位：(物理内存上限, 该档 (默认并发, 大文件并发) 上限)。
+# 低内存机器高并发会让堆 / 提交内存快速逼近上限，触发界面挂起甚至 Qt 快速失败闪退，
+# 故按物理内存收敛线程数；探测不到内存时不限制，沿用 constants 的基础档位。
+_MEMORY_THREAD_CAPS = (
+    (8 * 1024 ** 3, (8, 12)),
+    (16 * 1024 ** 3, (12, 18)),
+)
+
+
 def choose_thread_count(estimated_bytes: int) -> int:
-    """按预估总内容选择并发线程数：大于 1GB 用大文件档 30，否则默认 20。"""
+    """按预估总内容选择并发线程数，并用物理内存上限收敛，避免低内存机器并发过高。"""
     try:
         size = int(estimated_bytes or 0)
     except (TypeError, ValueError):
         size = 0
-    return C.DOWNLOAD_THREADS_LARGE if size > C.DOWNLOAD_LARGE_BYTES else C.DOWNLOAD_THREADS_DEFAULT
+    large = size > C.DOWNLOAD_LARGE_BYTES
+    base = C.DOWNLOAD_THREADS_LARGE if large else C.DOWNLOAD_THREADS_DEFAULT
+    memory = physical_memory_bytes()
+    if memory is not None:
+        for threshold, caps in _MEMORY_THREAD_CAPS:
+            if memory <= threshold:
+                return min(base, caps[1] if large else caps[0])
+    return base
 
 
 class ProgressTracker:
@@ -183,11 +247,62 @@ class ProgressTracker:
 # --------------------------------------------------------------------------- #
 # 单文件下载
 # --------------------------------------------------------------------------- #
-def _build_request(url: str) -> urllib.request.Request:
-    return urllib.request.Request(
-        url,
-        headers={"User-Agent": f"{C.APP_UA_NAME}/{C.APP_VERSION} (Windows; urllib)"},
-    )
+# 模块级共享连接池：跨多个 download_batch 复用，连接按 host 分桶、线程安全。
+_pool_instance: ConnectionPool | None = None
+_pool_guard = threading.Lock()
+
+
+def _get_pool() -> ConnectionPool:
+    global _pool_instance
+    if _pool_instance is None:
+        with _pool_guard:
+            if _pool_instance is None:
+                _pool_instance = ConnectionPool(
+                    f"{C.APP_UA_NAME}/{C.APP_VERSION} (Windows; http.client)",
+                    max_idle_per_host=C.DOWNLOAD_POOL_MAX_IDLE,
+                )
+    return _pool_instance
+
+
+class _SourcePreference:
+    """智能源切换的全局状态（线程安全，全自动，不进设置页）。
+
+    BMCL 源连续失败达到阈值后，标记「官方 / 稳定源优先」，本批后续文件把非 BMCL 候选提前，
+    避免每个文件都先在 BMCL 上停滞一轮才切换。
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._bmcl_streak = 0
+        self._official_first = False
+
+    @staticmethod
+    def _is_bmcl(url: str) -> bool:
+        # 候选 URL 存的是 BMCL 入口（302 在连接池内部跟随），据此识别 BMCL 源。
+        return "bmclapi" in url or "bangbang93" in url
+
+    def record(self, url: str, ok: bool) -> None:
+        if not self._is_bmcl(url):
+            return
+        with self._lock:
+            if ok:
+                self._bmcl_streak = 0
+            else:
+                self._bmcl_streak += 1
+                if self._bmcl_streak >= C.DOWNLOAD_SOURCE_FAIL_STREAK:
+                    self._official_first = True
+
+    def reorder(self, candidates: list[str]) -> list[str]:
+        """需要时把非 BMCL 源提前、BMCL 源后置，保持各组内原有顺序。"""
+        with self._lock:
+            if not self._official_first:
+                return candidates
+        stable = [u for u in candidates if not self._is_bmcl(u)]
+        bmcl = [u for u in candidates if self._is_bmcl(u)]
+        return stable + bmcl if (stable or bmcl) else candidates
+
+
+_SOURCE_STATE = _SourcePreference()
 
 
 def _sha1_of_file(path: str) -> str:
@@ -203,13 +318,14 @@ def _sha1_of_file(path: str) -> str:
 
 def _probe_size(url: str) -> int:
     """HEAD 探测远端文件大小；失败返回 0（调用方回落单连接）。"""
-    request = _build_request(url)
-    request.method = "HEAD"
     try:
-        with urllib.request.urlopen(request, timeout=C.DOWNLOAD_STALL_TIMEOUT) as response:
-            length = response.headers.get("Content-Length")
-            return int(length) if length and length.isdigit() else 0
-    except (urllib.error.URLError, urllib.error.HTTPError, OSError, ValueError):
+        with _get_pool().open(url, method="HEAD",
+                              timeout=C.DOWNLOAD_STALL_TIMEOUT) as response:
+            if response.status in (200, 206):
+                length = response.headers.get("Content-Length")
+                return int(length) if length and length.isdigit() else 0
+            return 0
+    except (OSError, http.client.HTTPException, ValueError):
         return 0
 
 
@@ -279,10 +395,11 @@ def _download_split(url: str, task: DownloadTask, tracker: ProgressTracker,
                     cancel_check) -> None:
     """把大文件按 ``Range`` 分片、多线程并发下载，全部完成后按序拼成 ``.part``。
 
-    背景（2026-11-07 实测）：``maven.minecraftforge.net`` 单连接经 ``urllib`` 只有
-    8~35 KB/s（8 MB 要 5~15 分钟），面板长时间无字节推进，用户判定为卡死；同一文件
-    8 路 Range 并发可到 340~510 KB/s（23 秒下完）。并发过高会被源站 429 限流，因此
-    单文件分片数上限取 4，遇到 429 退避后重试该片，且全局最多 2 个文件同时分片。
+    背景（2026-11-07 实测）：``maven.minecraftforge.net`` 单连接只有 8~35 KB/s（8 MB 要
+    5~15 分钟），面板长时间无字节推进，用户判定为卡死；同一文件多路 Range 并发可到
+    340~510 KB/s（23 秒下完）。并发过高会被源站 429 限流，因此单文件分片数上限取 4，
+    遇到 429 退避后重试该片，且全局最多 2 个文件同时分片。各片经共享连接池取连接，
+    节点不支持 Range（返回 200）时抛 :class:`_RangeUnsupported` 回落单连接。
     """
     total = task.size
     if total <= 0:
@@ -321,28 +438,31 @@ def _download_split(url: str, task: DownloadTask, tracker: ProgressTracker,
             return
         attempts = 4
         last_exc: BaseException = ValueError("分片下载失败")
+        range_header = {"Range": f"bytes={start}-{end}"}
         for attempt in range(attempts):
             try:
-                request = _build_request(url)
-                request.add_header("Range", f"bytes={start}-{end}")
-                with urllib.request.urlopen(request, timeout=_fast_timeout()) as resp:
-                    if getattr(resp, "status", 200) != 206:
-                        raise _RangeUnsupported("服务器未接受 Range 请求")
+                with _get_pool().open(url, headers=range_header,
+                                      timeout=_fast_timeout()) as resp:
+                    if resp.status == 429:
+                        if attempt + 1 < attempts:
+                            time.sleep(_SPLIT_BACKOFF_SECONDS * (attempt + 1))
+                            continue
+                        raise ValueError("分片请求被 429 限流")
+                    if resp.status != 206:
+                        # 200 等：节点不支持 Range，整体回落单连接。
+                        raise _RangeUnsupported(
+                            f"服务器未接受 Range（status={resp.status}）")
                     with open(piece, "wb") as out:
                         got = _stream_response(resp, out, tracker, cancel_check,
                                                stall_limit, expect)
-                if got == expect:
-                    return
-                raise ValueError(f"分片字节数不足 {got}/{expect}")
-            except urllib.error.HTTPError as exc:
-                last_exc = exc
-                if exc.code == 429 and attempt + 1 < attempts:
-                    time.sleep(_SPLIT_BACKOFF_SECONDS * (attempt + 1))
-                    continue
-                raise
+                    if got != expect:
+                        raise ValueError(f"分片字节数不足 {got}/{expect}")
+                return
             except InterruptedError:
                 raise
-            except (urllib.error.URLError, OSError, TimeoutError, ValueError) as exc:
+            except _RangeUnsupported:
+                raise
+            except (OSError, http.client.HTTPException, ValueError) as exc:
                 # 分片被限速 / 断流：换新连接重取本片，不整文件重来。
                 last_exc = exc
                 if attempt + 1 < attempts:
@@ -426,15 +546,14 @@ def _finalize_part(task: DownloadTask) -> None:
 
 def _download_from(url: str, task: DownloadTask, tracker: ProgressTracker,
                     cancel_check) -> None:
-    """从单个 URL 流式分块下载到 ``<local_path>.part``；中断 / 网络异常向上抛出。
+    """从单个 URL 经共享连接池流式分块下载到 ``<local_path>.part``；异常向上抛出。
 
-    - 支持断点续传：已有 ``.part`` 时带 ``Range`` 头续传，服务器不支持则自动重下。
-    - 读取停滞保护：socket 超时设为 ``DOWNLOAD_STALL_TIMEOUT``，只要数据在流动，每次
-      recv 都会在超时前返回；连续这么久一个字节都收不到，socket 直接抛 TimeoutError，
-      由 ``download_one`` 切换下一候选源。这比跨线程 close/shutdown 可靠——后者在
-      Windows 上无法保证唤醒另一线程阻塞的 recv。
-    - 大文件（体积已知且 ≥ ``DOWNLOAD_SPLIT_MIN_BYTES``）先尝试 Range 分片并发，服务器
-      不支持 Range 时回落单连接；分片对弱网 / 限速源能提速一个量级。
+    - 支持断点续传：已有 ``.part`` 时带 ``Range`` 头续传，服务器不支持（返回 200）则重下。
+    - 读取停滞保护：连接超时设为 ``DOWNLOAD_STALL_TIMEOUT``，只要数据在流动，每次 recv
+      都会在超时前返回；连续这么久一个字节都收不到，:class:`~http_pool.PooledResponse`
+      读取抛 TimeoutError 且连接被丢弃，由 ``download_one`` 切换下一候选源。
+    - 大文件（体积已知且 ≥ ``DOWNLOAD_SPLIT_MIN_BYTES``）先尝试 Range 分片并发，节点不
+      支持 Range 时回落单连接；分片对弱网 / 限速源能提速一个量级。
     """
     part_path = task.local_path + ".part"
     os.makedirs(os.path.dirname(os.path.abspath(task.local_path)), exist_ok=True)
@@ -459,13 +578,17 @@ def _download_from(url: str, task: DownloadTask, tracker: ProgressTracker,
         except OSError:
             resume_pos = 0
 
-    request = _build_request(url)
+    headers: dict[str, str] = {}
     if resume_pos > 0:
-        request.add_header("Range", f"bytes={resume_pos}-")
+        headers["Range"] = f"bytes={resume_pos}-"
 
-    with urllib.request.urlopen(request, timeout=_fast_timeout()) as response:
+    with _get_pool().open(url, headers=headers,
+                          timeout=_fast_timeout()) as response:
+        # 4xx/5xx 不是可下载内容：抛错让 download_one 切换下一候选源，绝不落空文件当成功。
+        if response.status not in (200, 206):
+            raise OSError(f"HTTP {response.status} {response.reason}")
         # 206 = 服务器接受续传，追加写；200 = 不支持 Range，从头覆盖写。
-        resumed = getattr(response, "status", 200) == 206 and resume_pos > 0
+        resumed = response.status == 206 and resume_pos > 0
         mode = "ab" if resumed else "wb"
         if not resumed:
             resume_pos = 0
@@ -501,24 +624,27 @@ def download_one(task: DownloadTask, tracker: ProgressTracker,
     for u in [task.url, task.mirror_url, *task.extra_urls]:
         if u and u not in candidates:
             candidates.append(u)
+    # 智能源切换：BMCL 在前序文件反复失败后，自动把官方 / 阿里云等稳定源提前（全自动）。
+    ordered_candidates = _SOURCE_STATE.reorder(candidates)
 
     last_error = ""
     # 整轮重试：所有候选源一轮都失败后，若仍有重试配额，退避后再从头轮询。
     # 已下载的 .part 会在后续候选上通过 Range 续传，重试不会重复下载。
     for attempt in range(C.DOWNLOAD_RETRIES + 1):
-        for url in candidates:
+        for url in ordered_candidates:
             if callable(cancel_check) and cancel_check():
                 return False, "下载已被取消"
             try:
                 _download_from(url, task, tracker, cancel_check)
                 tracker.record_file_done()
+                _SOURCE_STATE.record(url, True)
                 return True, ""
             except InterruptedError:
                 return False, "下载已被取消"
-            except (urllib.error.URLError, urllib.error.HTTPError, OSError, ValueError,
-                    TimeoutError) as exc:
+            except (OSError, http.client.HTTPException, ValueError) as exc:
                 last_error = f"{type(exc).__name__}: {exc}"
-                # 网络 / 停滞错误：保留 .part 供下一源断点续传；SHA1 错误已在下层删除。
+                # 记录该源成败以驱动智能切换；保留 .part 供下一源 Range 续传。
+                _SOURCE_STATE.record(url, False)
                 continue
 
         if callable(cancel_check) and cancel_check():
@@ -561,12 +687,70 @@ def rescue_tasks(tasks: list[DownloadTask], tracker: ProgressTracker,
     return leftover
 
 
+class _AdaptiveThrottle:
+    """受限网络下的自适应并发闸门（线程安全，全自动，不暴露给设置页）。
+
+    网吧 / 公司网络常见的流控、行为管理设备会在高并发或突发流量时主动掐断连接，
+    表现为「速度瞬间冲到数 MB/s 又立刻归零」。本闸门用条件变量维护「活跃任务数 ≤
+    当前上限」：初始上限即 :func:`choose_thread_count` 按内存收敛后的并发；一旦连续
+    失败达到阈值，就把上限减半并退避，逐挡收敛到最低并发，避免整池高并发反复撞限流。
+    正常网络全程成功，上限不变、零退避，性能与固定高并发完全一致。
+    """
+
+    def __init__(self, workers: int) -> None:
+        self._cond = threading.Condition()
+        self.limit = max(1, int(workers))
+        self._active = 0
+        self._streak = 0
+        self._level = 0
+        self.failures = 0
+        self.successes = 0
+
+    def acquire(self) -> None:
+        with self._cond:
+            while self._active >= self.limit:
+                self._cond.wait()
+            self._active += 1
+
+    def release(self) -> None:
+        with self._cond:
+            self._active -= 1
+            self._cond.notify_all()
+
+    def note_result(self, ok: bool) -> float:
+        """按单个任务成败更新统计，返回需要额外退避的秒数（0 表示不退避）。"""
+        with self._cond:
+            if ok:
+                self._streak = 0
+                self.successes += 1
+                return 0.0
+            self.failures += 1
+            self._streak += 1
+            if self._streak < C.DOWNLOAD_ADAPTIVE_FAIL_STREAK:
+                # 已连续失败但未到降挡阈值：轻微退避，给网络喘息而不立刻降并发。
+                return C.DOWNLOAD_RETRY_BACKOFF if self._streak >= 2 else 0.0
+            # 达到阈值：重置连击；有降挡空间就减半收敛，已到下限则只退避。
+            self._streak = 0
+            if self.limit > C.DOWNLOAD_ADAPTIVE_MIN_WORKERS:
+                self.limit = max(
+                    C.DOWNLOAD_ADAPTIVE_MIN_WORKERS, self.limit // 2
+                )
+                self._cond.notify_all()
+                self._level += 1
+            return min(
+                C.DOWNLOAD_RETRY_BACKOFF * (2 ** self._level),
+                C.DOWNLOAD_ADAPTIVE_BACKOFF_CAP,
+            )
+
+
 def download_batch(tasks: list[DownloadTask], tracker: ProgressTracker,
                    cancel_check=None) -> list[tuple[bool, str]]:
     """并发执行一批任务，返回与 ``tasks`` 顺序一致的 ``(成功, 原因)`` 结果列表。
 
-    线程数由 :func:`choose_thread_count` 按任务预估总字节选择；任务内部逐块检查取消信号。
-    单个任务失败不影响其余任务；全部失败 / 取消由调用方根据结果列表判定。
+    线程数由 :func:`choose_thread_count` 按任务预估总字节与物理内存选定；在此之上叠加
+    :class:`_AdaptiveThrottle` 自适应闸门：正常网络保持满速，一旦连续失败（典型为流控
+    设备掐断高并发连接）就自动减半收敛并发并退避，最低降到单连接，无需用户手动设置。
+    任务内部逐块检查取消信号；单个任务失败不影响其余，全部失败 / 取消由调用方按结果判定。
     """
     if not tasks:
         return []
@@ -575,10 +759,25 @@ def download_batch(tasks: list[DownloadTask], tracker: ProgressTracker,
     workers = choose_thread_count(estimated)
     tracker.set_total(len(tasks), estimated)
 
+    throttle = _AdaptiveThrottle(workers)
+
+    def run_guarded(task: DownloadTask) -> tuple[bool, str]:
+        if callable(cancel_check) and cancel_check():
+            return False, "下载已被取消"
+        throttle.acquire()
+        try:
+            result = download_one(task, tracker, cancel_check)
+        finally:
+            throttle.release()
+        wait = throttle.note_result(result[0])
+        if wait > 0 and not (callable(cancel_check) and cancel_check()):
+            time.sleep(wait)
+        return result
+
     results: list[tuple[bool, str]] = [(False, "未执行")] * len(tasks)
     with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
         future_map = {
-            pool.submit(download_one, task, tracker, cancel_check): index
+            pool.submit(run_guarded, task): index
             for index, task in enumerate(tasks)
         }
         for future in concurrent.futures.as_completed(future_map):

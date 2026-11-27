@@ -33,6 +33,79 @@ import urllib.request
 
 import ai_constants as C
 
+# 进程退出即杀的 Job Object 句柄（全局持有，避免被回收；父进程退出时系统据此
+# 自动杀掉所有子进程，防止硬崩溃留下孤儿 llama-server）。
+_JOB_HANDLE = None
+
+
+def _assign_to_kill_job(proc) -> bool:
+    """把 server 子进程加入 KILL_ON_JOB_CLOSE 的 Job（仅 Windows）。
+
+    任何失败都安全返回 False，回退到显式 stop() 的既有行为，不产生回归。
+    """
+    if sys.platform != "win32":
+        return False
+    # 兼容不同 Python：3.13 只有私有 _handle，旧版本暴露过公共 handle。
+    handle = getattr(proc, "_handle", None) or getattr(proc, "handle", None)
+    if not handle:
+        return False
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        global _JOB_HANDLE
+        if _JOB_HANDLE is None:
+            class _Basic(ctypes.Structure):
+                _fields_ = [
+                    ("PerProcessUserTimeLimit", wintypes.LARGE_INTEGER),
+                    ("PerJobUserTimeLimit", wintypes.LARGE_INTEGER),
+                    ("LimitFlags", wintypes.DWORD),
+                    ("MinimumWorkingSetSize", ctypes.c_size_t),
+                    ("MaximumWorkingSetSize", ctypes.c_size_t),
+                    ("ActiveProcessLimit", wintypes.DWORD),
+                    ("Affinity", ctypes.c_void_p),
+                    ("PriorityClass", wintypes.DWORD),
+                    ("SchedulingClass", wintypes.DWORD),
+                ]
+
+            class _IoCounters(ctypes.Structure):
+                _fields_ = [
+                    ("ReadOperationCount", wintypes.ULARGE_INTEGER),
+                    ("WriteOperationCount", wintypes.ULARGE_INTEGER),
+                    ("OtherOperationCount", wintypes.ULARGE_INTEGER),
+                    ("ReadTransferCount", wintypes.ULARGE_INTEGER),
+                    ("WriteTransferCount", wintypes.ULARGE_INTEGER),
+                    ("OtherTransferCount", wintypes.ULARGE_INTEGER),
+                ]
+
+            class _Ext(ctypes.Structure):
+                _fields_ = [
+                    ("BasicLimitInformation", _Basic),
+                    ("IoInfo", _IoCounters),
+                    ("ProcessMemoryLimit", ctypes.c_size_t),
+                    ("JobMemoryLimit", ctypes.c_size_t),
+                    ("PeakProcessMemoryUsed", ctypes.c_size_t),
+                    ("PeakJobMemoryUsed", ctypes.c_size_t),
+                ]
+
+            job = k32.CreateJobObjectW(None, None)
+            if not job:
+                return False
+            info = _Ext()
+            # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+            info.BasicLimitInformation.LimitFlags = 0x2000
+            # JobObjectExtendedLimitInformation = 9
+            if not k32.SetInformationJobObject(
+                    job, 9, ctypes.byref(info), ctypes.sizeof(info)):
+                k32.CloseHandle(job)
+                return False
+            _JOB_HANDLE = job
+        return bool(k32.AssignProcessToJobObject(_JOB_HANDLE, int(handle)))
+    except Exception:  # noqa: BLE001 - 环境不支持则静默回退
+        return False
+
+
 
 def pick_free_port() -> int:
     """让系统分配一个当前空闲的本地端口。"""
@@ -89,6 +162,9 @@ class LlamaServer:
             stderr=subprocess.DEVNULL,
             close_fds=True,
         )
+        # 加入"父进程退出即杀"的 Job：即使本进程硬崩溃/被强杀，系统也会
+        # 自动结束 llama-server，杜绝孤儿进程（失败不影响后续逻辑）。
+        _assign_to_kill_job(self._proc)
         if not self._wait_ready(ready_timeout):
             self.stop()
             raise ServerError("本地模型服务在限定时间内未就绪。")

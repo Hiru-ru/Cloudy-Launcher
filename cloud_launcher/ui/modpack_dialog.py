@@ -47,6 +47,7 @@ from PySide6.QtWidgets import (
 )
 
 from .. import constants as C, game_dirs
+from ..i18n import t
 from .frosted_backdrop import capture_live_backdrop, paint_frosted_panel
 
 _MAX_LIST = 200
@@ -89,10 +90,10 @@ class ModpackInstallDialog(QFrame):
 
         title_row = QHBoxLayout()
         title_row.setSpacing(8)
-        title = QLabel("选择版本并命名")
-        title.setObjectName("contentPickerTitle")
-        title.setFixedHeight(22)
-        title_row.addWidget(title, 1)
+        self._title = QLabel(t("download.mp_dialog_title"))
+        self._title.setObjectName("contentPickerTitle")
+        self._title.setFixedHeight(22)
+        title_row.addWidget(self._title, 1)
         self._close = QPushButton("✕")
         self._close.setObjectName("contentPickerClose")
         self._close.setFixedSize(24, 24)
@@ -124,10 +125,10 @@ class ModpackInstallDialog(QFrame):
         self._scroll.setWidget(self._list_host)
         root.addWidget(self._scroll, 0)
 
-        name_caption = QLabel("实例名称")
-        name_caption.setObjectName("contentPickerSubtitle")
-        name_caption.setFixedHeight(18)
-        root.addWidget(name_caption)
+        self._name_caption = QLabel(t("download.mp_instance_name"))
+        self._name_caption.setObjectName("contentPickerSubtitle")
+        self._name_caption.setFixedHeight(18)
+        root.addWidget(self._name_caption)
 
         self._name_input = QLineEdit()
         self._name_input.setObjectName("customNameField")
@@ -153,14 +154,14 @@ class ModpackInstallDialog(QFrame):
         btn_row = QHBoxLayout()
         btn_row.setSpacing(10)
         btn_row.addStretch(1)
-        self._cancel_btn = QPushButton("取消")
+        self._cancel_btn = QPushButton(t("download.dialog_cancel"))
         self._cancel_btn.setObjectName("contentPickerCancel")
         self._cancel_btn.setFixedSize(72, 32)
         self._cancel_btn.setCursor(Qt.PointingHandCursor)
         self._cancel_btn.clicked.connect(self._on_cancel)
         btn_row.addWidget(self._cancel_btn)
 
-        self._ok_btn = QPushButton("开始安装")
+        self._ok_btn = QPushButton(t("download.mp_start_install"))
         self._ok_btn.setObjectName("contentPickerOk")
         self._ok_btn.setFixedSize(96, 32)
         self._ok_btn.setCursor(Qt.PointingHandCursor)
@@ -198,10 +199,10 @@ class ModpackInstallDialog(QFrame):
         self._build_versions()
         self._name_input.clear()
         self._name_input.setPlaceholderText(
-            "留空则默认命名为：%s" % (self._default_name or "整合包"))
+            t("download.mp_placeholder",
+              name=self._default_name or t("download.cat_modpack")))
         self._subtitle.setText(str(item.get("title", "")))
-        self._hint.setText(
-            "可自定义实例名称；留空就用整合包自己的名字。名字与已有实例重名时不能用。")
+        self._hint.setText(t("download.mp_hint"))
         self._error.setText("")
         self._error.hide()
         self.reposition()
@@ -220,9 +221,10 @@ class ModpackInstallDialog(QFrame):
                 w.deleteLater()
         for version in self._versions:
             mc = version.get("game_versions") or []
-            mc_text = "/".join(mc[:2]) if mc else "版本未知"
+            mc_text = "/".join(mc[:2]) if mc else t("download.mp_version_unknown")
             loaders = version.get("loaders") or []
-            loader_text = "、".join(loaders) if loaders else "原版"
+            loader_text = "、".join(loaders) if loaders else t(
+                "download.loader_vanilla")
             number = version.get("version_number") or version.get("version_id") or "?"
             label = "%s　·　MC %s　·　%s　·　%s" % (
                 number, mc_text, loader_text,
@@ -264,9 +266,9 @@ class ModpackInstallDialog(QFrame):
             return False, ""
         illegal = sorted({ch for ch in name if ch in _ILLEGAL_CHARS})
         if illegal:
-            return False, ("名称不能包含 \\ / : * ? \" < > | 这些字符，请改一个。")
+            return False, t("download.mp_illegal")
         if game_dirs.alias_exists(name):
-            return False, ("名字「%s」已被占用，这个名字不能用，请换一个。" % name)
+            return False, t("download.mp_duplicate", name=name)
         return True, ""
 
     def _refresh(self) -> None:
@@ -294,3 +296,23 @@ class ModpackInstallDialog(QFrame):
         alias = self._effective_name()
         self.hide()
         self.confirmed.emit(chosen, alias)
+
+    def retranslate(self) -> None:
+        """语言切换：刷新静态文案，重建版本列表并恢复选中，再重跑校验。"""
+        self._title.setText(t("download.mp_dialog_title"))
+        self._name_caption.setText(t("download.mp_instance_name"))
+        self._cancel_btn.setText(t("download.dialog_cancel"))
+        self._ok_btn.setText(t("download.mp_start_install"))
+        self._name_input.setPlaceholderText(
+            t("download.mp_placeholder",
+              name=self._default_name or t("download.cat_modpack")))
+        self._hint.setText(t("download.mp_hint"))
+        # 记录当前选中索引，重建后恢复。
+        checked = self._group.checkedButton()
+        prev_index = (self._group.buttons().index(checked)
+                      if checked is not None else -1)
+        self._build_versions()
+        buttons = self._group.buttons()
+        if 0 <= prev_index < len(buttons):
+            buttons[prev_index].setChecked(True)
+        self._refresh()

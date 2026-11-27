@@ -49,6 +49,7 @@ import urllib.request
 
 from . import constants as C
 from . import game_dirs
+from . import mirror_source
 
 VERSION_API = "https://api.modrinth.com/v2/project/{project_id}/version"
 VERSION_TIMEOUT = 25
@@ -128,12 +129,9 @@ def install_dir(kind: str, alias: str) -> str:
 
 
 def _request_json(url: str, timeout: int, should_cancel=None) -> list:
-    if callable(should_cancel) and should_cancel():
-        raise ContentInstallError("已取消")
-    req = urllib.request.Request(url, headers=_ua_header())
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        raw = resp.read()
-    data = json.loads(raw.decode("utf-8"))
+    # 官方连不上时 fetch_json 自动切 MCIM 镜像。
+    data = mirror_source.fetch_json(
+        url, _ua_header(), timeout, should_cancel)
     if not isinstance(data, list):
         raise ContentInstallError("内容接口返回格式异常")
     return data
@@ -240,68 +238,76 @@ def _safe_filename(name: str) -> str:
 
 def _download_file(url: str, dest: str, should_cancel=None, on_progress=None,
                    attempts: int = DOWNLOAD_ATTEMPTS, on_retry=None) -> int:
-    """流式下载到 ``dest``（调用方已确保父目录存在）；返回写入字节数。
+    """流式下载到 ``dest``（调用方已确保父目录存在）；官方失败自动切 MCIM 镜像。
 
-    网络抖动 / 读超时会清掉 ``.part`` 残片后重试，最多 ``attempts`` 次；用户取消
-    立即抛出，不再重试。``on_retry`` 在每次重试开始前回调 ``(第几次, 总次数)``，
-    界面据此提示「线路不稳，正在重试」，避免进度归零被误读成卡死。
+    网络抖动 / 读超时会清掉 ``.part`` 残片后重试，单个源最多 ``attempts`` 次；
+    官方源所有重试都失败后，自动改请求 MCIM 镜像再试。用户取消立即抛出，不再重试。
+    ``on_retry`` 在每次重试开始前回调 ``(第几次, 总次数)``，界面据此提示
+    「线路不稳，正在重试」，避免进度归零被误读成卡死。
     """
+    candidates = [url]
+    mirror = mirror_source.to_mirror_url(url)
+    if mirror:
+        candidates.append(mirror)
     tmp = dest + ".part"
     last_error = None
-    for attempt in range(max(1, attempts)):
-        if callable(should_cancel) and should_cancel():
-            _remove_quiet(tmp)
-            raise ContentInstallError("已取消")
-        if attempt > 0:
-            # 线性退避，给线路一点恢复时间。
-            if callable(on_retry):
-                on_retry(attempt + 1, max(1, attempts))
-            time.sleep(1.5 * attempt)
-        written = 0
-        req = urllib.request.Request(url, headers=_ua_header())
-        try:
-            with urllib.request.urlopen(req, timeout=DOWNLOAD_TIMEOUT) as resp:
-                total = int(resp.headers.get("Content-Length") or 0)
-                with open(tmp, "wb") as fh:
-                    while True:
-                        if callable(should_cancel) and should_cancel():
-                            raise ContentInstallError("已取消")
-                        chunk = resp.read(CHUNK_SIZE)
-                        if not chunk:
-                            break
-                        fh.write(chunk)
-                        written += len(chunk)
-                        if callable(on_progress):
-                            on_progress(written, total)
-            if written <= 0:
-                raise ContentInstallError("下载到的文件是空的，请稍后重试")
-            # 断流兜底：CDN 中途关连接时 read() 只返回 EOF、不抛异常，必须自己对
-            # 账 Content-Length，否则半截文件会被当成成功落盘（坏 jar 进 mods）。
-            if total > 0 and written != total:
-                raise _Incomplete(
-                    "只收到 %s/%s 字节" % (written, total))
-            os.replace(tmp, dest)
-            return written
-        except _Incomplete as exc:
-            _remove_quiet(tmp)
-            last_error = exc
-        except ContentInstallError:
-            _remove_quiet(tmp)
-            raise
-        except urllib.error.HTTPError as exc:
-            _remove_quiet(tmp)
-            # 4xx 属确定性错误（文件被删 / 无权限），不重试。
-            if 400 <= exc.code < 500:
-                raise ContentInstallError("下载失败（HTTP %s）" % exc.code) from exc
-            last_error = exc
-        except urllib.error.URLError as exc:
-            _remove_quiet(tmp)
-            last_error = exc
-        except (TimeoutError, OSError, http.client.IncompleteRead) as exc:
-            # 断流（只下发半截就关连接）在 http.client 里是 IncompleteRead，
-            # 属可重试的网络抖动，不能直接判失败。
-            _remove_quiet(tmp)
-            last_error = exc
+    for candidate in candidates:
+        for attempt in range(max(1, attempts)):
+            if callable(should_cancel) and should_cancel():
+                _remove_quiet(tmp)
+                raise ContentInstallError("已取消")
+            if attempt > 0:
+                # 线性退避，给线路一点恢复时间。
+                if callable(on_retry):
+                    on_retry(attempt + 1, max(1, attempts))
+                time.sleep(1.5 * attempt)
+            written = 0
+            req = urllib.request.Request(candidate, headers=_ua_header())
+            try:
+                with urllib.request.urlopen(req, timeout=DOWNLOAD_TIMEOUT) as resp:
+                    total = int(resp.headers.get("Content-Length") or 0)
+                    with open(tmp, "wb") as fh:
+                        while True:
+                            if callable(should_cancel) and should_cancel():
+                                raise ContentInstallError("已取消")
+                            chunk = resp.read(CHUNK_SIZE)
+                            if not chunk:
+                                break
+                            fh.write(chunk)
+                            written += len(chunk)
+                            if callable(on_progress):
+                                on_progress(written, total)
+                if written <= 0:
+                    raise ContentInstallError("下载到的文件是空的，请稍后重试")
+                # 断流兜底：CDN 中途关连接时 read() 只返回 EOF、不抛异常，必须自己对
+                # 账 Content-Length，否则半截文件会被当成成功落盘（坏 jar 进 mods）。
+                if total > 0 and written != total:
+                    raise _Incomplete(
+                        "只收到 %s/%s 字节" % (written, total))
+                os.replace(tmp, dest)
+                return written
+            except _Incomplete as exc:
+                _remove_quiet(tmp)
+                last_error = exc
+            except ContentInstallError:
+                _remove_quiet(tmp)
+                raise
+            except urllib.error.HTTPError as exc:
+                _remove_quiet(tmp)
+                # 4xx 属确定性错误（文件被删 / 无权限），镜像结果相同，不试镜像。
+                if 400 <= exc.code < 500:
+                    raise ContentInstallError("下载失败（HTTP %s）" % exc.code) from exc
+                last_error = exc
+            except urllib.error.URLError as exc:
+                _remove_quiet(tmp)
+                last_error = exc
+            except (TimeoutError, OSError, http.client.IncompleteRead) as exc:
+                # 断流（只下发半截就关连接）在 http.client 里是 IncompleteRead，
+                # 属可重试的网络抖动，不能直接判失败。
+                _remove_quiet(tmp)
+                last_error = exc
+        # 当前候选 attempts 用完，若还有镜像，外层继续切换。
+
     _remove_quiet(tmp)
     if isinstance(last_error, _Incomplete):
         raise ContentInstallError("下载屡次中断（线路不稳定），请稍后重试") from last_error

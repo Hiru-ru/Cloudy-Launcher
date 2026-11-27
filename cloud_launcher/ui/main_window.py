@@ -29,7 +29,7 @@ v1.2.5.1：按 PCL 式参考骨架接入五导航页面栈——启动 / 下载 
 import os
 import time
 
-from PySide6.QtCore import Qt, QPoint, QTimer, QRectF
+from PySide6.QtCore import Qt, QObject, QPoint, QTimer, QRectF
 from PySide6.QtGui import (
     QColor,
     QCursor,
@@ -53,6 +53,7 @@ from .. import constants as C
 from ..account_session import AccountSession
 from ..account_store import AccountStore
 from ..config_store import ConfigStore
+from ..i18n import i18n as i18n_state
 from ..music_player import (
     MusicPlayer,
     current_music_path,
@@ -225,6 +226,8 @@ class MainWindow(QWidget):
         appearance.set_animations_enabled(
             config.get("animations_enabled", C.ANIMATIONS_ENABLED_DEFAULT)
         )
+        # v1.6.2.0：在构建界面之前按 config 初始化全局语种，保证 t() 取到正确语言。
+        i18n_state.initialize(config.get("language", "system"))
 
         # 最底层背景层：按 config 选择加载壁纸（缺失 / 损坏静默回退默认渐变）。
         self.background = BackgroundLayer(self)
@@ -294,7 +297,7 @@ class MainWindow(QWidget):
         body = QHBoxLayout()
         body.setSpacing(12)
 
-        self.sidebar = NavSidebar()
+        self.sidebar = NavSidebar(self)
         self.sidebar.navigateRequested.connect(self._switch_page)
         body.addWidget(self.sidebar)
 
@@ -332,10 +335,11 @@ class MainWindow(QWidget):
 
         body.addWidget(self.stack, 1)
 
-        # 默认进入「启动」个人页。
-        self._switch_page("launch")
-
         root.addLayout(body, 1)
+
+        # 默认进入「启动」个人页：布局安装、各部件已 reparent 后再切换，
+        # 避免侧栏在收进主窗口前被 show 成独立顶层窗口（白色小框）。
+        self._switch_page("launch")
 
         # 背景层压到最底层并铺满整窗；上层布局控件自然叠在它之上。
         self.background.resize(self.size())
@@ -506,6 +510,26 @@ class MainWindow(QWidget):
         self.config.save()
         self.settings_page.refresh_animations()
 
+    # ---------- v1.6.2.0 全局语种切换 ----------
+    def set_language(self, setting: str) -> None:
+        """切换全局语种：更新 i18n 状态、持久化，并重建全部已实现重译的控件文本。"""
+        i18n_state.set_language(setting)
+        self.config.set("language", i18n_state.setting)
+        self.config.save()
+        self.retranslate_ui()
+
+    def retranslate_ui(self) -> None:
+        """语言切换后重译：窗口标题 + 所有实现了 retranslate() 的后代控件。
+
+        采用“控件各自实现 retranslate”的约定：新增可重译控件时只需实现该方法，
+        这里通过 findChildren 自动纳入，无需在主窗口逐个登记。
+        """
+        self.setWindowTitle(brand.window_title(self.config))
+        for child in self.findChildren(QObject):
+            handler = getattr(child, "retranslate", None)
+            if callable(handler):
+                handler()
+
     def _build_title_bar(self, root: QVBoxLayout) -> None:
         bar = QWidget()
         bar.setObjectName("title-bar")
@@ -533,7 +557,7 @@ class MainWindow(QWidget):
         if page is None:
             return
         self.stack.setCurrentWidget(page)
-        # 五个导航 key 全部同步侧栏选中态（「启动」对应的就是个人页实例）。
+        # 导航 key 同步侧栏选中态（「启动」对应的就是个人页实例）。
         if page_key in ("launch", "download", "settings", "package", "about"):
             # 从铺满整窗的版本设置页返回普通页面时，恢复主侧栏显示。
             self.sidebar.show()

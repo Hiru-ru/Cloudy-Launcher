@@ -39,6 +39,7 @@ from PySide6.QtWidgets import (
 
 from .. import brand
 from .. import constants as C
+from ..i18n import t
 from ..resources import resource_path
 from .appearance import appearance
 from .frosted_backdrop import paint_frosted_panel
@@ -46,13 +47,13 @@ from .spring_button import SpringPushButton
 
 _SIDEBAR_RADIUS = 22.0
 
-# 导航项顺序、key、显示文字与内嵌图标文件名（resources/icons/<name>.png）。
+# 导航项顺序、key、显示文字的 i18n key 与内嵌图标文件名（resources/icons/<name>.png）。
 NAV_ITEMS = (
-    ("launch", "启动", "launch"),
-    ("download", "下载", "download"),
-    ("settings", "设置", "settings"),
-    ("package", "打包", "package"),
-    ("about", "关于", "about"),
+    ("launch", "nav.launch", "launch"),
+    ("download", "nav.download", "download"),
+    ("settings", "nav.settings", "settings"),
+    ("package", "nav.package", "package"),
+    ("about", "nav.about", "about"),
 )
 
 
@@ -62,6 +63,7 @@ class NavItem(SpringPushButton):
     def __init__(self, key: str, text: str, icon_name: str, parent=None) -> None:
         super().__init__("", parent)
         self.nav_key = key
+        self._text_key = text
         self.setProperty("navItem", True)
         self.setCursor(Qt.PointingHandCursor)
         self.setFixedHeight(46)
@@ -78,10 +80,14 @@ class NavItem(SpringPushButton):
             )
         row.addWidget(self.icon_label)
 
-        self.text_label = QLabel(text)
+        self.text_label = QLabel(t(text))
         self.text_label.setProperty("navText", True)
         row.addWidget(self.text_label)
         row.addStretch(1)
+
+    def retranslate(self) -> None:
+        """切换语种后重建导航文字。"""
+        self.text_label.setText(t(self._text_key))
 
     def set_active(self, active: bool) -> None:
         """切换选中态：隐藏图标只留文字；刷新按钮与文字标签的属性样式。"""
@@ -126,6 +132,11 @@ class NavSidebar(QFrame):
     def set_active(self, key: str) -> None:
         for item_key, item in self._items.items():
             item.set_active(item_key == key)
+
+    def retranslate(self) -> None:
+        """切换语种后重建全部导航项文字。"""
+        for item in self._items.values():
+            item.retranslate()
 
     def paintEvent(self, event) -> None:  # noqa: N802 (Qt 重写约定)
         painter = QPainter(self)

@@ -56,6 +56,8 @@ from PySide6.QtWidgets import (
 )
 
 import ai_constants as C
+import model_grade
+import self_payload
 from ai_worker import AiWorker
 
 # 阶段状态。
@@ -209,14 +211,27 @@ class AiWindow(QWidget):
 
     def __init__(self, game_dir: str = "", output_dir: str = "",
                  theme: str = C.DEFAULT_THEME, anchor: tuple | None = None,
+                 web_search_enabled: bool = False, mc_version: str = "",
                  parent=None):
         super().__init__(parent)
+        # 联网开关与目标 MC 版本：透传给 AiWorker，决定是否拉官方语言 / Wiki。
+        self._web_search_enabled = bool(web_search_enabled)
+        self._mc_version = str(mc_version or "")
+        # 自动判定等级 / 规模 / 推荐配置。尾部 payload 方案在模型释放前即可从
+        # footer 读取等级；其余方案解析 GGUF 通用元数据（不写死文件名）。
+        _footer = self_payload.read_footer()
+        if _footer is not None:
+            self._model_info = model_grade.info_from_footer(_footer)
+        else:
+            self._model_info = model_grade.model_info(C.bundled_model_path())
         # 无边框工具窗口：不显示在任务栏；置顶确保浮在启动器之上不被遮挡；
         # 透明背景，只显示玻璃面板。
         self.setWindowFlags(
             Qt.FramelessWindowHint | Qt.Tool | Qt.WindowStaysOnTopHint)
         self.setAttribute(Qt.WA_TranslucentBackground, True)
-        self.setWindowTitle(f"{C.AI_DISPLAY_NAME} {C.AI_VERSION_TAG}（{C.AI_STAGE}）")
+        self.setWindowTitle(
+            f"{C.AI_DISPLAY_NAME} {C.AI_VERSION_TAG}（{C.AI_STAGE}）· "
+            f"{self._model_info['grade']}模型")
         # 主题由启动器全局设置传入，本窗口不提供切换。
         self.theme = theme if theme in C.THEME_KEYS else C.DEFAULT_THEME
         self.mode = "expanded"  # expanded | collapsed
@@ -238,6 +253,19 @@ class AiWindow(QWidget):
         self._expanded_body = self._build_expanded_body()
         self._collapsed_body = self._build_collapsed_body()
         self._geom_anim: QPropertyAnimation | None = None
+
+        # 自动收缩定时器：成员化、可重复启停。showEvent 首次显示后启动；
+        # 手动 expand() 重启计时，collapse() 停止，保证手动展开后也能自动收回，
+        # 不再像旧的 singleShot 那样只在 showEvent 挂一次、展开后永久停在大卡片。
+        self._hide_timer = QTimer(self)
+        self._hide_timer.setSingleShot(True)
+        self._hide_timer.timeout.connect(self._auto_collapse)
+
+        # 跨进程锚点轮询：读取启动器共享几何文件，让小胶囊实时跟随启动器
+        # 移动（文件名与 cloud_launcher/ai_controller.ANCHOR_FILE_NAME 保持一致）。
+        self._anchor_timer = QTimer(self)
+        self._anchor_timer.timeout.connect(self._poll_anchor)
+        self._anchor_timer.start(300)
 
         # 初始为大卡片几何、隐藏，show() 时才出现。
         self._collapsed_body.hide()
@@ -264,6 +292,16 @@ class AiWindow(QWidget):
         outer.setContentsMargins(18, 16, 18, 16)
         outer.setSpacing(10)
 
+        # 顶部模型等级：等级 + 参数规模（粗体），下一行配置门槛（小字）。
+        self._grade_title = QLabel(model_grade.grade_title(self._model_info))
+        self._grade_title.setStyleSheet(
+            "font-size:16px;font-weight:700;color:#2b3f51;background:transparent;")
+        outer.addWidget(self._grade_title)
+        self._config_label = QLabel(model_grade.config_line(self._model_info))
+        self._config_label.setStyleSheet(
+            "font-size:12px;color:#5f7d92;background:transparent;")
+        outer.addWidget(self._config_label)
+
         h = QHBoxLayout()
         h.setSpacing(18)
         h.addLayout(self._build_stats(), 0)
@@ -287,6 +325,13 @@ class AiWindow(QWidget):
         self.disc.setWordWrap(True)
         self.disc.setAlignment(Qt.AlignCenter)
         col.addWidget(self.disc)
+
+        # 云端兜底提示：本地模型翻译不准时，可改用云端 API 模型。
+        self._cloud_hint = QLabel(model_grade.CLOUD_FALLBACK_HINT)
+        self._cloud_hint.setStyleSheet("font-size:12px;color:#5f7d92;")
+        self._cloud_hint.setWordWrap(True)
+        self._cloud_hint.setAlignment(Qt.AlignCenter)
+        col.addWidget(self._cloud_hint)
 
         # 红色圆形取消按钮居中。
         crow = QHBoxLayout()
@@ -335,16 +380,16 @@ class AiWindow(QWidget):
         self._percent_value.setStyleSheet("font-size:26px;font-weight:700;color:#2b3f51;")
         stats.addWidget(self._percent_value)
 
-        cap2 = QLabel("翻译速度")
-        cap2.setStyleSheet("font-size:12px;color:#5f7d92;")
-        stats.addWidget(cap2)
+        self._cap_speed = QLabel("翻译速度")
+        self._cap_speed.setStyleSheet("font-size:12px;color:#5f7d92;")
+        stats.addWidget(self._cap_speed)
         self._speed_value = QLabel("—")
         self._speed_value.setStyleSheet("font-size:15px;font-weight:600;color:#2b3f51;")
         stats.addWidget(self._speed_value)
 
-        cap3 = QLabel("剩余条目")
-        cap3.setStyleSheet("font-size:12px;color:#5f7d92;")
-        stats.addWidget(cap3)
+        self._cap_remain = QLabel("剩余条目")
+        self._cap_remain.setStyleSheet("font-size:12px;color:#5f7d92;")
+        stats.addWidget(self._cap_remain)
         self._remain_value = QLabel("0")
         self._remain_value.setStyleSheet("font-size:15px;font-weight:600;color:#2b3f51;")
         stats.addWidget(self._remain_value)
@@ -477,17 +522,40 @@ class AiWindow(QWidget):
         self._expanded_body.resize(self.size())
         self._animate_geometry(self._expanded_rect())
         self.raise_()
+        # 手动展开后重新计时，约 3.5 秒无操作自动收回小胶囊。
+        self._hide_timer.start(AUTO_HIDE_MS)
 
     def collapse(self) -> None:
         """丝滑收缩为右下角小胶囊，后台翻译不中断。"""
         if self.mode == "collapsed":
             return
+        # 已收缩就不再需要自动收缩计时，避免无谓唤醒。
+        self._hide_timer.stop()
         self.mode = "collapsed"
         self._expanded_body.hide()
         self._collapsed_body.show()
         self._collapsed_body.resize(self.size())
         self._animate_geometry(self._collapsed_rect())
         self.raise_()
+
+    def _poll_anchor(self) -> None:
+        """读取启动器共享几何并实时跟随；仅小胶囊形态直接移动，避免打断大卡片阅读。"""
+        try:
+            path = os.path.join(self._output_dir or "", ".launcher_anchor.txt")
+            with open(path, "r", encoding="utf-8") as f:
+                text = f.read().strip()
+            parts = [int(x) for x in text.split(",")]
+        except (OSError, ValueError):
+            return
+        if len(parts) != 4:
+            return
+        new = tuple(parts)
+        if new == self._anchor:
+            return
+        self._anchor = new
+        # 小胶囊可见时直接改几何跟随（不做动画，避免频繁移动产生抖动）。
+        if self.mode == "collapsed" and self.isVisible():
+            self.setGeometry(self._collapsed_rect())
 
     def _reveal(self) -> None:
         """确保窗口可见并处于大卡片形态（完成 / 失败 / 取消弹框前调用）。"""
@@ -541,9 +609,13 @@ class AiWindow(QWidget):
 
         self._worker = AiWorker(
             scan_root=self._game_dir, server_exe=server, model_path=model,
-            output_dir=out_dir, pack_name="小云AI汉化资源包")
+            output_dir=out_dir, pack_name="小云AI汉化资源包",
+            grade=self._model_info.get("grade"),
+            web_search_enabled=self._web_search_enabled,
+            mc_version=self._mc_version)
         self._worker.phase.connect(self._on_phase)
         self._worker.scan_progress.connect(self._on_scan)
+        self._worker.extract_progress.connect(self._on_extract)
         self._worker.translate_progress.connect(self._on_translate)
         self._worker.finished_ok.connect(self._on_finished)
         self._worker.failed.connect(self._on_failed)
@@ -576,6 +648,41 @@ class AiWindow(QWidget):
             return
         self._mark_phase_running(index)
         self._pill_name.setText(PHASE_PILL_NAMES[index])
+        # 进入翻译阶段：统计口径恢复为条目数与条/秒。
+        if index == 2:
+            self._set_translate_stats()
+
+    @staticmethod
+    def _format_bytes(num) -> str:
+        """把字节数格式化为人类可读大小，如 1.25 GB。"""
+        size = float(max(0, num))
+        for unit in ("B", "KB", "MB", "GB"):
+            if size < 1024 or unit == "GB":
+                if unit == "B":
+                    return "%d B" % int(size)
+                return "%.2f %s" % (size, unit)
+            size /= 1024
+        return "%.2f GB" % size
+
+    def _set_extract_stats(self) -> None:
+        """模型释放阶段：统计口径切换为字节，避免把字节误显示成条目数。"""
+        self._cap_remain.setText("剩余大小")
+        self._cap_speed.setText("释放方式")
+        self._speed_value.setText("磁盘释放")
+
+    def _set_translate_stats(self) -> None:
+        """翻译阶段：恢复条目口径。"""
+        self._cap_remain.setText("剩余条目")
+        self._cap_speed.setText("翻译速度")
+        self._speed_value.setText("—")
+
+    def _apply_extract(self, done: int, total: int) -> None:
+        """模型释放进度（字节单位）：百分比 + 剩余可读大小，不显示条目速度。"""
+        pct = (done * 100.0 / total) if total else 0.0
+        self._percent_value.setText("%.2f%%" % pct)
+        self._remain_value.setText(self._format_bytes(total - done))
+        self._bar.setValue(int(pct))
+        self._pill_percent.setText("%d%%" % int(round(pct)))
 
     def _apply_percent(self, done: int, total: int, show_speed: bool) -> None:
         pct = (done * 100.0 / total) if total else 0.0
@@ -592,6 +699,11 @@ class AiWindow(QWidget):
                 self._last_done = done
                 self._last_time = now
                 self._speed_value.setText("%.1f 条/秒" % self._speed)
+
+    def _on_extract(self, done: int, total: int) -> None:
+        # 内置模型释放（磁盘拷贝）：先切到字节口径，再按字节显示剩余大小。
+        self._set_extract_stats()
+        self._apply_extract(done, total)
 
     def _on_scan(self, done: int, total: int, path: str) -> None:
         # 扫描仅 2-3 秒，进度由阶段清单的 ● 体现；不写总进度大数字，避免扫描完成
@@ -625,15 +737,31 @@ class AiWindow(QWidget):
         self._pill_name.setText("翻译完成")
         self._pill_percent.setText("100%")
         self._reveal()
-        msg = (
-            f"翻译成功！\n\n涉及 jar：{info.get('jars')} 个；"
-            f"命名空间：{info.get('namespaces')} 个；"
-            f"翻译条目：{info.get('translated')} 条；"
-            f"并行翻译线：{info.get('lines', 1)} 条。\n\n"
-            f"资源包目录：{info.get('pack_dir')}\n"
-            f"压缩包：{info.get('zip_path')}\n\n"
-            f"请在游戏「资源包」中启用。{info.get('disclaimer', '')}")
-        self._msg(QMessageBox.Information, msg)
+        out = ["翻译成功！", ""]
+        if info.get("zip_path"):
+            out += [
+                f"涉及 jar：{info.get('jars')} 个；命名空间：{info.get('namespaces')} 个；"
+                f"翻译条目：{info.get('translated')} 条；",
+                "",
+                f"资源包目录：{info.get('pack_dir')}",
+                f"压缩包：{info.get('zip_path')}",
+                "",
+            ]
+        if info.get("loose_files"):
+            out += [
+                f"散文件就地汉化：{info.get('loose_files')} 个文件、"
+                f"{info.get('loose_segments')} 条文本（主菜单/任务书等）。",
+                "原文件已备份到 cly_backup\\loose，可随时还原。",
+                "",
+            ]
+        if info.get("zip_path"):
+            out.append("请在游戏「资源包」中启用。")
+        else:
+            out.append("散文件已直接写回，重启游戏即可生效。")
+        disclaimer = info.get("disclaimer", "")
+        if disclaimer:
+            out += ["", disclaimer]
+        self._msg(QMessageBox.Information, "\n".join(out))
 
     def _on_failed(self, message: str) -> None:
         self._ended = True

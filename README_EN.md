@@ -15,9 +15,9 @@ The repository contains three decoupled sub-projects:
 
 | Component | Directory | Current version | Description |
 | --- | --- | --- | --- |
-| **Cloudy Launcher** | `cloud_launcher/` | `1.2.0` | The main launcher: game downloads, accounts, modpacks, Java management, themes and skins. |
+| **Cloudy Launcher** | `cloud_launcher/` | `1.3.0` | The main launcher: game downloads, accounts, modpacks, Java management, themes and skins, AI translation, automatic MCIM China-mirror fallback, forced translation of loose config files (FancyMenu / FTB Quests / Patchouli / KubeJS), and full i18n (zh_CN / en_US / zh_TW). |
 | **Desktop Pet** | `desktop_pet/` | `1.1.0` | A frameless, always-on-top 3D companion rendered with a real GPU pipeline. |
-| **Xiaoyun AI** | `xiaoyun_ai/` | `1.1.0` | A standalone program that scans English language files and builds an in-game Simplified Chinese resource pack using a fully local model. |
+| **Xiaoyun AI** | `xiaoyun_ai/` | `1.1.5.0` | A standalone program that scans English language files and builds an in-game Simplified Chinese resource pack using a fully local model. |
 
 ## Features
 
@@ -39,6 +39,12 @@ The repository contains three decoupled sub-projects:
 - **Personalization & skins** — custom logo, display name, wallpaper and
   frosted-glass themes; premium accounts sync their official skin, while
   offline accounts can import a local skin (built-in Steve / Alex included).
+- **AI translation** — an online-search switch in Settings · AI controls
+  whether translation may go online. When on, it first pulls the official
+  Minecraft language file for the version into the glossary, then queries the
+  Minecraft Wiki langlinks for short terms before falling back to the model;
+  mod-bundled `zh_cn` is always kept. When off, translation runs fully
+  offline. The AI auto-repair feature has been removed in this version.
 
 ### Desktop Pet
 

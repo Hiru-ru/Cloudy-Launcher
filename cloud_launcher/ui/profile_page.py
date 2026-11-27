@@ -99,6 +99,7 @@ from .launch_worker import JavaDownloadWorker, LaunchWorker
 from .skin_fetch_worker import SkinFetchWorker
 from .skin_preview import SkinPreview
 from .spring_button import SpringPushButton
+from ..i18n import t
 
 
 # 版本选择列表：一屏最多可视三行，高度固定不撑高整个界面；更多版本靠组内滑块 / 滚轮滚动。
@@ -107,10 +108,10 @@ _VERSION_LIST_HEIGHT = _VERSION_OPTION_ROW_HEIGHT * 3 + 14
 
 
 def format_play_time(seconds: int) -> str:
-    """将累计秒数按小时计时法格式化：“X 小时”。"""
+    """将累计秒数按小时计时法格式化，单位随当前语种（如“X 小时”）。"""
     seconds = max(0, int(seconds))
     hours = seconds // 3600
-    return f"{hours} 小时"
+    return t("profile.hours_unit", hours=hours)
 
 
 def format_uuid(dashed: str) -> str:
@@ -137,9 +138,13 @@ class _VersionMoreButton(QPushButton):
         self.setObjectName("versionMoreBtn")
         self.setFixedSize(self._SIZE, self._SIZE)
         self.setCursor(Qt.PointingHandCursor)
-        self.setToolTip("版本设置")
+        self.setToolTip(t("profile.version_settings_tip"))
         self.setAttribute(Qt.WA_TranslucentBackground, True)
         self._hovered = False
+
+    def retranslate(self) -> None:
+        """切换语种后重建悬浮提示。"""
+        self.setToolTip(t("profile.version_settings_tip"))
 
     def enterEvent(self, event) -> None:  # noqa: N802 (Qt 重写约定)
         self._hovered = True
@@ -295,7 +300,7 @@ class ProfilePage(QWidget):
         # 小窗（避免与外层磨砂叠成两层玻璃）；v1.2.4.3 起 GL 预览背景彻底透明，轮廓之外
         # 透出外层卡片磨砂，不再压出独立白板。四周留白由卡片自身边距提供，不另起内框 /
         # 描边。随水平行整列撑满等高。
-        avatar_card = Card("玩家人物")
+        avatar_card = self.avatar_card = Card(t("profile.avatar_title"))
         self.preview = SkinPreview()
         avatar_card.body.addWidget(self.preview, 1)
         row.addWidget(avatar_card, 4)
@@ -315,9 +320,15 @@ class ProfilePage(QWidget):
 
         stats_col = QVBoxLayout()
         stats_col.setSpacing(12)
-        self.play_time_label = self._add_stat_row(stats_col, "总游戏时长")
-        self.launch_count_label = self._add_stat_row(stats_col, "启动次数")
-        self.last_played_label = self._add_stat_row(stats_col, "最近游玩", date_value=True)
+        self.play_time_label = self._add_stat_row(
+            stats_col, t("profile.stat_play_time"),
+            caption_attr="play_time_caption")
+        self.launch_count_label = self._add_stat_row(
+            stats_col, t("profile.stat_launch_count"),
+            caption_attr="launch_count_caption")
+        self.last_played_label = self._add_stat_row(
+            stats_col, t("profile.stat_last_played"), date_value=True,
+            caption_attr="last_played_caption")
         stats_body.addLayout(stats_col)
         stats_body.addStretch(1)
 
@@ -336,13 +347,13 @@ class ProfilePage(QWidget):
         name_row = QHBoxLayout()
         name_row.setSpacing(10)
 
-        name_label = QLabel("玩家名称")
+        name_label = self.name_caption_label = QLabel(t("profile.name_label"))
         name_label.setProperty("hintLabel", True)
         name_label.setFixedWidth(70)
         name_row.addWidget(name_label)
 
         self.name_edit = QLineEdit()
-        self.name_edit.setPlaceholderText("请输入游戏昵称")
+        self.name_edit.setPlaceholderText(t("profile.name_placeholder"))
         # 字号 10px、高度 24px，能看清昵称即可。
         self.name_edit.setMinimumHeight(24)
         self.name_edit.setStyleSheet("font-size: 10px;")
@@ -359,7 +370,7 @@ class ProfilePage(QWidget):
         self.uuid_label.hide()
         account_row.addWidget(self.uuid_label, 1)
 
-        self.logout_button = QPushButton("退出登录")
+        self.logout_button = QPushButton(t("profile.logout"))
         self.logout_button.setProperty("logoutButton", True)
         self.logout_button.setCursor(Qt.PointingHandCursor)
         self.logout_button.hide()
@@ -383,11 +394,11 @@ class ProfilePage(QWidget):
         header_layout.setSpacing(10)
         self._version_header = header
 
-        version_label = QLabel("游戏版本")
+        version_label = self.version_caption_label = QLabel(t("profile.version_label"))
         version_label.setProperty("hintLabel", True)
         header_layout.addWidget(version_label)
 
-        self._version_current_label = QLabel("尚未安装")
+        self._version_current_label = QLabel(t("profile.not_installed"))
         self._version_current_label.setProperty("versionCurrentLabel", True)
         header_layout.addWidget(self._version_current_label, 1)
 
@@ -447,7 +458,7 @@ class ProfilePage(QWidget):
 
         self._version_options: list[QPushButton] = []
         self._version_entries: list[dict] = []
-        self._version_placeholder = QLabel("尚未安装游戏版本，请先到下载页下载")
+        self._version_placeholder = QLabel(t("profile.version_empty"))
         self._version_placeholder.setProperty("versionListPlaceholder", True)
         self._version_placeholder.setAlignment(Qt.AlignCenter)
         self._version_list_layout.addWidget(self._version_placeholder)
@@ -564,7 +575,8 @@ class ProfilePage(QWidget):
     def _sync_current_label(self) -> None:
         """横条右侧显示当前选中别名；无有效选中时显示「尚未安装」。"""
         selected = self.config.selected_version
-        self._version_current_label.setText(selected or "尚未安装")
+        self._version_current_label.setText(
+            selected or t("profile.not_installed"))
         # 没有选中版本就进不了设置页，三点入口一并隐藏。
         self._version_header.set_more_enabled(bool(selected))
 
@@ -591,11 +603,14 @@ class ProfilePage(QWidget):
                 self._version_scroll.ensureWidgetVisible(btn)
         self._sync_current_label()
 
-    def _add_stat_row(self, col: QVBoxLayout, caption: str, date_value: bool = False) -> QLabel:
+    def _add_stat_row(self, col: QVBoxLayout, caption: str,
+                      date_value: bool = False,
+                      caption_attr: str = "") -> QLabel:
         """在统计竖列追加一行：左侧固定宽小标签、右侧大数值，返回大数值标签供刷新。
 
         三行自上而下依次为总游戏时长、启动次数、最近游玩；date_value=True 时数值为
-        年月日字符串，使用较小字号保证 ``YYYY-MM-DD`` 不换行、不溢出。
+        年月日字符串，使用较小字号保证 ``YYYY-MM-DD`` 不换行、不溢出。caption_attr
+        给定时，把左侧小标签按该名存为实例属性，供语言切换时重译。
         """
         row = QHBoxLayout()
         row.setSpacing(12)
@@ -603,6 +618,8 @@ class ProfilePage(QWidget):
         label = QLabel(caption)
         label.setProperty("statLabel", True)
         label.setFixedWidth(96)
+        if caption_attr:
+            setattr(self, caption_attr, label)
         row.addWidget(label)
 
         value = QLabel("—")
@@ -619,10 +636,10 @@ class ProfilePage(QWidget):
         self.progress_bar = CapsuleProgressBar()
         self.progress_bar.setRange(0, 100)
         self.progress_bar.setValue(0)
-        self.progress_bar.setFormat("等待启动")
+        self.progress_bar.setFormat(t("launch.waiting"))
         row.addWidget(self.progress_bar, 4)
 
-        self.launch_button = SpringPushButton("开始游戏")
+        self.launch_button = SpringPushButton(t("launch.start"))
         self.launch_button.setProperty("primaryButton", True)
         self.launch_button.setFixedHeight(44)
         self.launch_button.setFixedWidth(146)
@@ -631,6 +648,31 @@ class ProfilePage(QWidget):
         row.addWidget(self.launch_button, 0)
 
         root.addLayout(row)
+
+    # ---------- 语言切换重译 ----------
+    def retranslate(self) -> None:
+        """语言切换后重建本页全部静态文案；动态状态按当前阶段重取。"""
+        self.avatar_card.set_title(t("profile.avatar_title"))
+        self.play_time_caption.setText(t("profile.stat_play_time"))
+        self.play_time_label.setText(
+            format_play_time(self.config.play_time_seconds))
+        self.launch_count_caption.setText(t("profile.stat_launch_count"))
+        self.last_played_caption.setText(t("profile.stat_last_played"))
+        self.name_caption_label.setText(t("profile.name_label"))
+        self.name_edit.setPlaceholderText(t("profile.name_placeholder"))
+        self.logout_button.setText(t("profile.logout"))
+        self.version_caption_label.setText(t("profile.version_label"))
+        self._version_placeholder.setText(t("profile.version_empty"))
+        # 当前版本标签：未选中显示“尚未安装”，选中则重新同步别名。
+        self._sync_current_label()
+        # 正版 UUID 行可见时重建前缀。
+        if not self.uuid_label.isHidden():
+            self.uuid_label.setText(
+                t("profile.uuid_prefix") + format_uuid(self.session.uuid))
+        # 空闲态重建按钮与进度文案；loading 中的文案由 worker 下一帧刷新。
+        if not self._loading:
+            self.launch_button.setText(t("launch.start"))
+            self.progress_bar.setFormat(t("launch.waiting"))
 
     # ---------- 数据刷新 ----------
     def refresh(self) -> None:
@@ -677,7 +719,8 @@ class ProfilePage(QWidget):
         self.name_edit.setText(self.session.name)
         self.name_edit.blockSignals(False)
         self.name_edit.setReadOnly(True)
-        self.uuid_label.setText("UUID：" + format_uuid(self.session.uuid))
+        self.uuid_label.setText(
+            t("profile.uuid_prefix") + format_uuid(self.session.uuid))
         self.uuid_label.show()
         self.logout_button.show()
         self._fetch_official_skin()
@@ -686,7 +729,7 @@ class ProfilePage(QWidget):
         answer = QMessageBox.question(
             self,
             C.APP_FULL_NAME,
-            "确定退出当前正版账号吗？退出后将回到离线模式。",
+            t("profile.logout_confirm"),
             QMessageBox.Yes | QMessageBox.No,
             QMessageBox.No,
         )
@@ -766,7 +809,7 @@ class ProfilePage(QWidget):
         entry = self._find_entry(alias)
         if entry is None:
             QMessageBox.warning(
-                self, C.APP_FULL_NAME, "请先在下方选择一个已安装的游戏版本。"
+                self, C.APP_FULL_NAME, t("profile.select_first")
             )
             return
 
@@ -776,7 +819,7 @@ class ProfilePage(QWidget):
             with open(profile_path, "r", encoding="utf-8") as f:
                 profile = json.load(f)
         except Exception:
-            QMessageBox.warning(self, C.APP_FULL_NAME, "该版本文件损坏，请重新下载该版本。")
+            QMessageBox.warning(self, C.APP_FULL_NAME, t("profile.version_corrupt"))
             return
 
         selection = java_runtime.select_java(profile, self.config.java_path)
@@ -784,16 +827,16 @@ class ProfilePage(QWidget):
             self._begin_launch(alias, str(selection["path"]))
             return
 
-        # 缺对应版本：弹窗询问是否自动下载（用中文按钮，标准 Yes/No 会显示英文）。
+        # 缺对应版本：弹窗询问是否自动下载（按钮文案跟随语种，不用标准 Yes/No）。
         required = int(selection.get("required") or 0)
         ask_box = QMessageBox(self)
-        ask_box.setWindowTitle(C.JAVA_DOWNLOAD_ASK_TITLE.format(major=required))
-        ask_box.setText(C.JAVA_DOWNLOAD_ASK_MESSAGE.format(major=required))
+        ask_box.setWindowTitle(t("java.ask_title", major=required))
+        ask_box.setText(t("java.ask_message", major=required))
         confirm_btn = ask_box.addButton(
-            C.JAVA_DOWNLOAD_CONFIRM_TEXT, QMessageBox.ButtonRole.AcceptRole
+            t("java.confirm"), QMessageBox.ButtonRole.AcceptRole
         )
         reject_btn = ask_box.addButton(
-            C.JAVA_DOWNLOAD_REJECT_TEXT, QMessageBox.ButtonRole.RejectRole
+            t("java.reject"), QMessageBox.ButtonRole.RejectRole
         )
         ask_box.setDefaultButton(confirm_btn)
         ask_box.exec()
@@ -801,10 +844,10 @@ class ProfilePage(QWidget):
             # 不同意自动下载：引导自行安装，不进入 loading 状态。
             guide_box = QMessageBox(self)
             guide_box.setWindowTitle(C.APP_FULL_NAME)
-            guide_box.setText(C.JAVA_MANUAL_INSTALL_MESSAGE.format(major=required))
+            guide_box.setText(t("java.manual_message", major=required))
             guide_box.setIcon(QMessageBox.Icon.Information)
             guide_box.addButton(
-                C.JAVA_DIALOG_OK_TEXT, QMessageBox.ButtonRole.AcceptRole
+                t("java.ok"), QMessageBox.ButtonRole.AcceptRole
             )
             guide_box.exec()
             return
@@ -814,9 +857,9 @@ class ProfilePage(QWidget):
         """进入 loading 状态并启动游戏后台线程（传入已选好的 Java 路径）。"""
         self._loading = True
         self.launch_button.setEnabled(False)
-        self.launch_button.setText("启动中…")
+        self.launch_button.setText(t("launch.starting"))
         self.progress_bar.setValue(0)
-        self.progress_bar.setFormat("正在准备游戏环境…")
+        self.progress_bar.setFormat(t("launch.preparing"))
 
         # 后台线程执行完整启动链路，避免阻塞界面；phase 信号实时回传真实阶段。
         # v1.3.21.0：传入该版本独立的启动配置（覆盖 + 默认兜底），不再直接用全局 config。
@@ -834,9 +877,9 @@ class ProfilePage(QWidget):
         self._loading = True
         self._pending_alias = alias
         self.launch_button.setEnabled(False)
-        self.launch_button.setText("下载中…")
+        self.launch_button.setText(t("launch.downloading"))
         self.progress_bar.setValue(0)
-        self.progress_bar.setFormat(C.JAVA_DOWNLOADING_TEXT.format(major=major))
+        self.progress_bar.setFormat(t("java.downloading", major=major))
 
         self._java_download_worker = JavaDownloadWorker(major, self)
         self._java_download_worker.progress.connect(self._on_java_download_progress)
@@ -859,30 +902,27 @@ class ProfilePage(QWidget):
         self._begin_launch(alias, java_path)
 
     def _on_java_download_failed(self, reason: str) -> None:
-        """下载失败 / 取消：复位按钮；真实失败弹错误提示，取消则静默。"""
+        """下载失败 / 取消：复位按钮；取消静默，真实失败如实弹窗提示（不做 AI 修复）。"""
         major = ""
         if self._java_download_worker is not None:
             major = str(self._java_download_worker._major)
         self._reset_launch_button()
         if reason == "已取消":
             return
-        fail_box = QMessageBox(self)
-        fail_box.setWindowTitle(C.JAVA_DOWNLOAD_FAILED_TITLE)
-        fail_box.setText(
-            C.JAVA_DOWNLOAD_FAILED_MESSAGE.format(major=major, error=reason)
-        )
-        fail_box.setIcon(QMessageBox.Icon.Warning)
-        fail_box.addButton(
-            C.JAVA_DIALOG_OK_TEXT, QMessageBox.ButtonRole.AcceptRole
-        )
-        fail_box.exec()
+        detail = str(reason)
+        if major:
+            detail = "Java {major} download failed: {reason}".format(
+                major=major, reason=reason)
+        QMessageBox.warning(
+            self, C.APP_FULL_NAME,
+            t("launch.failed") + "\n\n" + detail)
 
     def _reset_launch_button(self) -> None:
         self._loading = False
         self.progress_bar.setValue(0)
-        self.progress_bar.setFormat("等待启动")
+        self.progress_bar.setFormat(t("launch.waiting"))
         self.launch_button.setEnabled(True)
-        self.launch_button.setText("开始游戏")
+        self.launch_button.setText(t("launch.start"))
 
     def _on_launch_phase(self, percent: int, text: str) -> None:
         """后台启动阶段回调：进度条真实反映环境准备→进程拉起→等待窗口。"""
@@ -899,23 +939,17 @@ class ProfilePage(QWidget):
 
         self._loading = False
         self.progress_bar.setValue(100)
-        self.progress_bar.setFormat("游戏已启动")
+        self.progress_bar.setFormat(t("launch.started"))
         self.launch_button.setEnabled(True)
-        self.launch_button.setText("开始游戏")
+        self.launch_button.setText(t("launch.start"))
 
     def _launch_failed(self, reason: str) -> None:
-        """启动失败：复位按钮 / 进度条并弹出引导提示；不伪造启动成功、不写启动计数。"""
+        """启动失败：复位按钮 / 进度条并如实弹窗提示；不伪造成功、不写启动计数。"""
         self._loading = False
         self.progress_bar.setValue(0)
-        self.progress_bar.setFormat("等待启动")
+        self.progress_bar.setFormat(t("launch.waiting"))
         self.launch_button.setEnabled(True)
-        self.launch_button.setText("开始游戏")
-        # Java 相关失败分别给对应标题：缺 Java / Java 版本过低，其余沿用软件名。
-        if reason.startswith(C.JAVA_MISSING_MESSAGE[:12]):
-            title = C.JAVA_MISSING_TITLE
-        elif "需要 Java" in reason:
-            title = C.JAVA_VERSION_LOW_TITLE
-        else:
-            title = C.APP_FULL_NAME
-        QMessageBox.warning(self, title, reason)
-
+        self.launch_button.setText(t("launch.start"))
+        QMessageBox.warning(
+            self, C.APP_FULL_NAME,
+            t("launch.failed") + "\n\n" + str(reason))

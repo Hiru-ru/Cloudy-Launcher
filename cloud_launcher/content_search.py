@@ -43,6 +43,7 @@ import urllib.parse
 import urllib.request
 
 from . import constants as C
+from . import mirror_source
 from .resources import data_dir
 
 # 搜索接口与本地缓存子目录（位于 yd 之下）。
@@ -152,12 +153,9 @@ def _build_search_url(kind: str, query: str, limit: int, offset: int) -> str:
 
 
 def _fetch_json(url: str, timeout: int, should_cancel=None) -> dict:
-    if callable(should_cancel) and should_cancel():
-        raise InterruptedError("搜索已取消")
-    req = urllib.request.Request(url, headers=_ua_header())
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        raw = resp.read()
-    return json.loads(raw.decode("utf-8"))
+    # 官方连不上时自动切 MCIM 镜像。
+    return mirror_source.fetch_json(
+        url, _ua_header(), timeout, should_cancel)
 
 
 def _icon_extension(icon_url: str) -> str:

@@ -1,0 +1,12 @@
+{
+  "required": true,
+  "package": "com.cly.realtime.mixin",
+  "compatibilityLevel": "JAVA_21",
+  "client": [
+    "ChatHudMixin",
+    "DrawContextMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}

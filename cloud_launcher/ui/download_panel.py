@@ -60,6 +60,7 @@ from PySide6.QtWidgets import (
 )
 
 from .. import constants as C
+from ..i18n import t
 from .appearance import appearance
 from .frosted_backdrop import paint_frosted_panel
 
@@ -85,6 +86,15 @@ _STEP_ICON = {
     C.STEP_SKIPPED: "–",
 }
 
+# 五步清单标题的 i18n 语言键，顺序与 constants.DOWNLOAD_STEP_TITLES 对齐。
+_STEP_KEYS = (
+    "download.step_json",
+    "download.step_libs",
+    "download.step_assets",
+    "download.step_install",
+    "download.step_game_libs",
+)
+
 
 class DownloadPanel(QFrame):
     """下载任务单例浮层：展开顶部居中大面板 + 收起右下角小胶囊，两套形态共用一块毛玻璃面板。"""
@@ -100,6 +110,8 @@ class DownloadPanel(QFrame):
         self._mode = "collapsed"  # collapsed | expanded
         self._running = False
         self._finished_ok = False
+        # 最近一次结束状态：""（进行中/未开始）| done | failed | cancelled，供 retranslate 区分。
+        self._end_state = ""
         self._version_id = ""
         self._percent = 0.0
 
@@ -144,7 +156,7 @@ class DownloadPanel(QFrame):
         title_row = QHBoxLayout()
         title_row.setContentsMargins(0, 0, 0, 0)
         title_row.setSpacing(10)
-        self._title_label = QLabel("准备下载…")
+        self._title_label = QLabel(t("download.panel_preparing"))
         self._title_label.setObjectName("downloadPanelTitle")
         title_row.addWidget(self._title_label, 1)
 
@@ -163,17 +175,17 @@ class DownloadPanel(QFrame):
         left_col = QVBoxLayout()
         left_col.setContentsMargins(0, 0, 0, 0)
         left_col.setSpacing(12)
-        self._percent_label = self._build_stat(left_col, "总进度", "0.00%", "downloadPanelPercent")
-        self._speed_label = self._build_stat(left_col, "下载速度", "0 B/s", "downloadPanelSpeed")
-        self._remain_label = self._build_stat(left_col, "剩余文件", "0", "downloadPanelRemain")
+        self._percent_label = self._build_stat(left_col, t("download.panel_total"), "0.00%", "downloadPanelPercent")
+        self._speed_label = self._build_stat(left_col, t("download.panel_speed"), "0 B/s", "downloadPanelSpeed")
+        self._remain_label = self._build_stat(left_col, t("download.panel_remaining"), "0", "downloadPanelRemain")
         main_row.addLayout(left_col, 1)
 
         right_col = QVBoxLayout()
         right_col.setContentsMargins(0, 0, 0, 0)
         right_col.setSpacing(8)
         self._step_rows: list[dict] = []
-        for index, title in enumerate(C.DOWNLOAD_STEP_TITLES):
-            row = self._build_step_row(title)
+        for step_key in _STEP_KEYS:
+            row = self._build_step_row(step_key)
             right_col.addWidget(row["frame"])
             self._step_rows.append(row)
         main_row.addLayout(right_col, 1.2)
@@ -196,7 +208,7 @@ class DownloadPanel(QFrame):
         self._cancel_button.setObjectName("downloadPanelCancelBtn")
         self._cancel_button.setFixedSize(40, 40)
         self._cancel_button.setCursor(Qt.PointingHandCursor)
-        self._cancel_button.setToolTip("取消下载")
+        self._cancel_button.setToolTip(t("download.panel_cancel_tip"))
         self._cancel_button.clicked.connect(self.cancelRequested.emit)
         cancel_row.addWidget(self._cancel_button)
         cancel_row.addStretch(1)
@@ -217,7 +229,7 @@ class DownloadPanel(QFrame):
         parent.addLayout(stat)
         return value_label
 
-    def _build_step_row(self, title: str) -> dict:
+    def _build_step_row(self, step_key: str) -> dict:
         frame = QFrame()
         frame.setObjectName("downloadStepRow")
         row = QHBoxLayout(frame)
@@ -228,12 +240,12 @@ class DownloadPanel(QFrame):
         icon.setObjectName("downloadStepIcon")
         icon.setFixedWidth(20)
         icon.setAlignment(Qt.AlignCenter)
-        text = QLabel(title)
+        text = QLabel(t(step_key))
         text.setObjectName("downloadStepText")
         row.addWidget(icon)
         row.addWidget(text, 1)
         return {"frame": frame, "icon": icon, "text": text,
-                "state": C.STEP_PENDING, "base_title": title}
+                "state": C.STEP_PENDING, "base_title": step_key}
 
     def _build_collapsed_body(self) -> None:
         body = QFrame(self)
@@ -249,7 +261,7 @@ class DownloadPanel(QFrame):
         self._collapsed_icon.setObjectName("downloadCollapsedIcon")
         row.addWidget(self._collapsed_icon)
 
-        self._collapsed_name = QLabel("下载中")
+        self._collapsed_name = QLabel(t("download.panel_downloading"))
         self._collapsed_name.setObjectName("downloadCollapsedName")
         row.addWidget(self._collapsed_name, 1)
 
@@ -389,9 +401,12 @@ class DownloadPanel(QFrame):
         self._version_id = str(version_id or "")
         self._running = True
         self._finished_ok = False
+        self._end_state = ""
         self._percent = 0.0
-        self._title_label.setText(f"{self._version_id} 安装中")
-        self._collapsed_name.setText(self._version_id or "下载中")
+        self._title_label.setText(
+            t("download.panel_installing", id=self._version_id))
+        self._collapsed_name.setText(
+            self._version_id or t("download.panel_downloading"))
         self._collapsed_icon.setText("⬇")
         self._percent_label.setText("0.00%")
         self._speed_label.setText("0 B/s")
@@ -426,9 +441,10 @@ class DownloadPanel(QFrame):
         row["icon"].setProperty("stepState", state)
         row["text"].setProperty("stepState", state)
         if state == C.STEP_RUNNING:
-            row["text"].setText(f"{row['base_title']} 进行中…")
+            row["text"].setText(
+                t("download.panel_in_progress", title=t(row["base_title"])))
         else:
-            row["text"].setText(row["base_title"])
+            row["text"].setText(t(row["base_title"]))
         for widget in (row["icon"], row["text"]):
             widget.style().unpolish(widget)
             widget.style().polish(widget)
@@ -438,10 +454,12 @@ class DownloadPanel(QFrame):
         """任务完成：标题改为安装完成，进行中步骤收尾，启动 10 秒自动隐藏倒计时。"""
         self._running = False
         self._finished_ok = True
+        self._end_state = "done"
         self._cancel_button.hide()
         self._version_id = str(version_id or self._version_id)
-        self._title_label.setText(f"{self._version_id} 安装完成")
-        self._collapsed_name.setText("已安装")
+        self._title_label.setText(
+            t("download.panel_install_done", id=self._version_id))
+        self._collapsed_name.setText(t("download.panel_installed"))
         self._collapsed_icon.setText("✓")
         self._percent_label.setText("100.00%")
         self._progress_bar.setValue(100)
@@ -458,10 +476,12 @@ class DownloadPanel(QFrame):
         """
         self._running = False
         self._finished_ok = False
+        self._end_state = "failed"
         self._cancel_button.hide()
         self._autohide_timer.stop()
-        self._title_label.setText(f"{self._version_id} 下载失败")
-        self._collapsed_name.setText("下载失败")
+        self._title_label.setText(
+            t("download.panel_failed_title", id=self._version_id))
+        self._collapsed_name.setText(t("download.panel_failed"))
         self._collapsed_icon.setText("✕")
         for row in self._step_rows:
             if row["state"] == C.STEP_RUNNING:
@@ -477,15 +497,55 @@ class DownloadPanel(QFrame):
         """
         self._running = False
         self._finished_ok = False
+        self._end_state = "cancelled"
         self._cancel_button.hide()
         self._autohide_timer.stop()
-        self._title_label.setText(f"{self._version_id} 已取消")
-        self._collapsed_name.setText("已取消")
+        self._title_label.setText(
+            t("download.panel_cancelled_title", id=self._version_id))
+        self._collapsed_name.setText(t("download.panel_cancelled"))
         self._collapsed_icon.setText("✕")
         for row in self._step_rows:
             if row["state"] == C.STEP_RUNNING:
                 row["state"] = C.STEP_PENDING
         self._arm_autohide()
+
+    def retranslate(self) -> None:
+        """语言切换：刷新统计标题、取消提示、步骤文本与当前状态文案。"""
+        caps = self.findChildren(QLabel, "downloadPanelStatCaption")
+        cap_texts = (
+            t("download.panel_total"),
+            t("download.panel_speed"),
+            t("download.panel_remaining"),
+        )
+        for cap, text in zip(caps, cap_texts):
+            cap.setText(text)
+        self._cancel_button.setToolTip(t("download.panel_cancel_tip"))
+        for row in self._step_rows:
+            if row["state"] == C.STEP_RUNNING:
+                row["text"].setText(
+                    t("download.panel_in_progress", title=t(row["base_title"])))
+            else:
+                row["text"].setText(t(row["base_title"]))
+        if self._running:
+            self._title_label.setText(
+                t("download.panel_installing", id=self._version_id))
+            self._collapsed_name.setText(
+                self._version_id or t("download.panel_downloading"))
+        elif self._end_state == "done":
+            self._title_label.setText(
+                t("download.panel_install_done", id=self._version_id))
+            self._collapsed_name.setText(t("download.panel_installed"))
+        elif self._end_state == "failed":
+            self._title_label.setText(
+                t("download.panel_failed_title", id=self._version_id))
+            self._collapsed_name.setText(t("download.panel_failed"))
+        elif self._end_state == "cancelled":
+            self._title_label.setText(
+                t("download.panel_cancelled_title", id=self._version_id))
+            self._collapsed_name.setText(t("download.panel_cancelled"))
+        else:
+            self._title_label.setText(t("download.panel_preparing"))
+            self._collapsed_name.setText(t("download.panel_downloading"))
 
     def shutdown(self) -> None:
         """关闭窗口前停掉自动隐藏定时器与几何动画，避免析构后信号访问已销毁控件。"""

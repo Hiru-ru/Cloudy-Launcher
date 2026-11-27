@@ -37,3 +37,17 @@ bundled/
 .vscode/
 Thumbs.db
 desktop.ini
+
+# ---- Gradle 构建缓存与依赖（含 Minecraft / Fabric 第三方 jar，不入库）----
+.gradle/
+realtime_mod/.gradle/
+build/
+realtime_mod/build/
+
+# ---- 本地密钥 / 账号 / 配置（严禁入库）----
+*.local.json
+*.secret
+.env
+.env.*
+ai_providers.json
+account.json

@@ -43,6 +43,7 @@ from PySide6.QtWidgets import (
 
 from .. import brand
 from .. import constants as C
+from ..i18n import t
 from .card_widget import Card
 
 
@@ -103,7 +104,7 @@ class AboutPage(QWidget):
         )
         text_col.addWidget(self._name)
 
-        self._version = QLabel(C.ABOUT_VERSION_LABEL)
+        self._version = QLabel(self._version_text())
         self._version.setStyleSheet(
             f"font-size: 13px; color: {C.COLOR_TEXT_LIGHT};"
         )
@@ -115,18 +116,18 @@ class AboutPage(QWidget):
         self._list_layout.addWidget(card)
 
     def _build_feedback_card(self) -> None:
-        card = Card("问题反馈")
+        self._feedback_card = Card(t("about.feedback_title"))
 
-        tip = QLabel("使用中遇到任何问题或 Bug，都可以加作者 QQ 联系反馈。")
-        tip.setWordWrap(True)
-        tip.setProperty("fieldLabel", True)
-        card.add_widget(tip)
+        self._feedback_tip = QLabel(t("about.feedback_tip"))
+        self._feedback_tip.setWordWrap(True)
+        self._feedback_tip.setProperty("fieldLabel", True)
+        self._feedback_card.add_widget(self._feedback_tip)
 
         qq_row = QHBoxLayout()
         qq_row.setSpacing(8)
-        qq_caption = QLabel("作者 QQ：")
-        qq_caption.setProperty("fieldLabel", True)
-        qq_row.addWidget(qq_caption)
+        self._qq_caption = QLabel(t("about.qq_caption"))
+        self._qq_caption.setProperty("fieldLabel", True)
+        qq_row.addWidget(self._qq_caption)
 
         self._qq = QLabel(C.AUTHOR_QQ)
         self._qq.setStyleSheet(
@@ -136,33 +137,33 @@ class AboutPage(QWidget):
         self._qq.setCursor(Qt.IBeamCursor)
         qq_row.addWidget(self._qq)
         qq_row.addStretch(1)
-        card.add_layout(qq_row)
+        self._feedback_card.add_layout(qq_row)
 
-        self._list_layout.addWidget(card)
+        self._list_layout.addWidget(self._feedback_card)
 
     def _build_notes_card(self) -> None:
-        card = Card("本版本介绍")
-        self._note_labels: list[QLabel] = []
-        for item in C.ABOUT_RELEASE_NOTES:
-            lab = QLabel("• " + item)
-            lab.setWordWrap(True)
-            lab.setProperty("fieldLabel", True)
-            card.add_widget(lab)
-            self._note_labels.append(lab)
-        self._list_layout.addWidget(card)
+        # 只展示当前版本介绍（历史更新日志不再堆叠）；卡片标题与正文在 retranslate 中刷新。
+        self._notes_card = Card(t("about.notes_title"))
+        self._note_label = QLabel("• " + t("about.release_note"))
+        self._note_label.setWordWrap(True)
+        self._note_label.setProperty("fieldLabel", True)
+        self._notes_card.add_widget(self._note_label)
+        self._list_layout.addWidget(self._notes_card)
 
     def _build_ack_card(self) -> None:
         """小字体致谢卡：小云 AI 所用模型与开源团队，字号小于正文，低调列出。"""
-        card = Card(C.ACK_TITLE)
-        for item in C.ACK_NOTES:
-            lab = QLabel(item)
+        self._ack_card = Card(t("about.ack_title"))
+        self._ack_labels: list[QLabel] = []
+        for key in ("about.ack_1", "about.ack_2", "about.ack_3"):
+            lab = QLabel(t(key))
             lab.setWordWrap(True)
             lab.setStyleSheet(
                 f"font-size: 11px; color: {C.COLOR_TEXT_LIGHT}; "
                 "background: transparent;"
             )
-            card.add_widget(lab)
-        self._list_layout.addWidget(card)
+            self._ack_card.add_widget(lab)
+            self._ack_labels.append(lab)
+        self._list_layout.addWidget(self._ack_card)
 
     # ------------------------------------------------------------------ #
     # 品牌回填
@@ -178,3 +179,26 @@ class AboutPage(QWidget):
         self._name.setText(brand.full_name(config))
         self._logo.setVisible(brand.logo_visible(config))
         self._name.setVisible(brand.name_visible(config))
+
+    # ------------------------------------------------------------------ #
+    def _version_text(self) -> str:
+        return t("about.version",
+                 version=C.APP_VERSION, stage=t("about.stage"))
+
+    def retranslate(self) -> None:
+        """语言切换：刷新版本、反馈、本版本介绍与致谢四类文案。"""
+        self._version.setText(self._version_text())
+        # 问题反馈
+        self._feedback_card.set_title(t("about.feedback_title"))
+        self._feedback_tip.setText(t("about.feedback_tip"))
+        self._qq_caption.setText(t("about.qq_caption"))
+        # 本版本介绍
+        self._notes_card.set_title(t("about.notes_title"))
+        self._note_label.setText("• " + t("about.release_note"))
+        # 致谢
+        self._ack_card.set_title(t("about.ack_title"))
+        for label, key in zip(
+            self._ack_labels,
+            ("about.ack_1", "about.ack_2", "about.ack_3"),
+        ):
+            label.setText(t(key))

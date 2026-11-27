@@ -360,6 +360,76 @@ def _split_args(text: str) -> list[str]:
     return [token for token in str(text or "").split() if token]
 
 
+# 一个开关只对应一个值的模块选项。Forge / Modrinth 的 profile 可能把它们写成
+# “一个开关后面跟多个连续值”，而 java 启动器每个开关只消费一个值，多余值会被
+# 误当成主类（真机曾报“找不到主类 java.base/java.lang.invoke=…”）。组装前需展开。
+_MODULE_ONE_VALUE_OPTIONS = {
+    "--add-opens",
+    "--add-exports",
+    "--add-reads",
+    "--patch-module",
+}
+
+
+def _normalize_module_options(jvm_args: list[str]) -> list[str]:
+    """把“一个模块开关后跟多个值”展开为“开关 值1 开关 值2 …”。
+
+    仅处理 :data:`_MODULE_ONE_VALUE_OPTIONS` 中的开关；开关后连续的非开关 token
+    （不以 ``-`` 开头）都视为该开关的值，逐个补全开关。其余参数原样保留，
+    因此 ``-cp`` 等自带值的普通选项不受影响。
+    """
+    normalized: list[str] = []
+    i = 0
+    total = len(jvm_args)
+    while i < total:
+        token = jvm_args[i]
+        if token in _MODULE_ONE_VALUE_OPTIONS:
+            values: list[str] = []
+            j = i + 1
+            while j < total and not jvm_args[j].startswith("-"):
+                values.append(jvm_args[j])
+                j += 1
+            if values:
+                for value in values:
+                    normalized.append(token)
+                    normalized.append(value)
+                i = j
+                continue
+        normalized.append(token)
+        i += 1
+    return normalized
+
+
+# BootstrapLauncher 用“文件名 startsWith 条目”匹配 ignoreList，命中的 classpath Jar
+# 不会被当成独立模块。Forge profile 的 ignoreList 写的是标准命名 ``${version_name}.jar``，
+# 但云朵下载的客户端 Jar 固定叫 ``client.jar``，无法命中，会被误建成自动模块 ``client``，
+# 与 MinecraftLocator 的 ``minecraft`` 模块重复导出 net.minecraft.server，触发 JPMS
+# split-package ResolutionException。组装前需保证实际客户端 Jar 被 ignoreList 覆盖。
+_IGNORE_LIST_PREFIX = "-DignoreList="
+
+
+def _ensure_client_jar_ignored(jvm_args: list[str], client_jar: str | None) -> list[str]:
+    """确保实际客户端 Jar 会被 BootstrapLauncher 的 ignoreList 忽略。
+
+    若 ignoreList 中没有任何条目能让客户端 Jar 的文件名 ``startsWith`` 命中（与
+    BootstrapLauncher 的匹配口径一致），就把该文件名追加到 ignoreList 末尾。
+    没有 ignoreList 参数或找不到客户端 Jar 时原样返回，不影响老版本 / 非 Forge。
+    """
+    if not client_jar:
+        return jvm_args
+    client_filename = os.path.basename(client_jar)
+    for i, arg in enumerate(jvm_args):
+        if not arg.startswith(_IGNORE_LIST_PREFIX):
+            continue
+        entries = arg[len(_IGNORE_LIST_PREFIX):].split(",")
+        already = any(client_filename.startswith(entry) for entry in entries if entry)
+        if not already:
+            entries.append(client_filename)
+            jvm_args[i] = _IGNORE_LIST_PREFIX + ",".join(entries)
+        return jvm_args
+    return jvm_args
+
+
 def _memory_args(config) -> list[str]:
     """按内存模式生成 ``-Xmx`` / ``-Xms``：自动用默认值，自定义用配置上限（初始化为一半）。"""
     if getattr(config, "memory_mode", "auto") == "custom":
@@ -604,6 +674,14 @@ def build_launch_command(profile: dict, alias: str, session, config,
     jvm_args.extend(_GC_FLAGS.get(getattr(config, "gc_mode", C.GC_DEFAULT_KEY), []))
     jvm_args.extend(_split_args(getattr(config, "jvm_args", "")))
     game_args.extend(_split_args(getattr(config, "game_args", "")))
+
+    # 保证实际客户端 Jar 被 BootstrapLauncher 的 ignoreList 忽略：云朵的 client.jar
+    # 与 profile ignoreList 里写的版本名.jar 不匹配，不补会被误建成独立模块触发 split-package。
+    jvm_args = _ensure_client_jar_ignored(jvm_args, game_dirs.find_client_jar(alias))
+
+    # 模块开关多值展开：避免一个 --add-opens/--add-exports 带多个值时，
+    # 多余值被 java 误当成主类而启动失败。
+    jvm_args = _normalize_module_options(jvm_args)
 
     command: list[str] = [java_path]
     command.extend(jvm_args)

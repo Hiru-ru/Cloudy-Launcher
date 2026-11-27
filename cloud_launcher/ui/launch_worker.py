@@ -37,6 +37,7 @@ from .. import download_engine
 from .. import game_dirs
 from .. import java_runtime
 from .. import natives_bootstrap
+from ..i18n import t
 
 # 等待游戏窗口出现的最大秒数；超时但进程仍存活则保守判定为已启动。
 WINDOW_WAIT_SECONDS = 40.0
@@ -151,7 +152,7 @@ class LaunchWorker(QThread):
             # 误用 Java 25）。正常情况下主线程已处理缺失下载，这里走到 missing 属异常兜底。
             selection = java_runtime.select_java(profile, self._config.java_path)
             if selection.get("status") != "ready":
-                self.failed.emit(C.JAVA_MISSING_MESSAGE)
+                self.failed.emit(t("java.missing_message"))
                 return
             java = selection
 
@@ -306,7 +307,7 @@ class JavaDownloadWorker(QThread):
                 pct = max(0, min(99, int(done * 100 / total)))
                 if pct != last_pct:
                     self.progress.emit(
-                        pct, C.JAVA_DOWNLOADING_TEXT.format(major=self._major)
+                        pct, t("java.downloading", major=self._major)
                     )
                     last_pct = pct
             self.msleep(200)
@@ -319,7 +320,7 @@ class JavaDownloadWorker(QThread):
             self.failed.emit(str(box["download_error"]))
             return
 
-        self.phase.emit(C.JAVA_EXTRACTING_TEXT.format(major=self._major))
+        self.phase.emit(t("java.extracting", major=self._major))
         try:
             java_path = java_download.extract_zip(
                 self._major, box["zip"], self._cancel_check

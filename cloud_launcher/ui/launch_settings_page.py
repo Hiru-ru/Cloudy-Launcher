@@ -85,6 +85,7 @@ from PySide6.QtWidgets import (
 
 from .. import constants as C
 from .. import java_runtime
+from ..i18n import t
 from ..resources import data_dir
 from .card_widget import Card
 from .frosted_backdrop import capture_live_backdrop
@@ -94,6 +95,23 @@ from .account_restore_worker import AccountRestoreWorker
 
 # 自定义皮肤存放子目录（位于 CLY 数据目录下）。
 CUSTOM_SKIN_DIR = "custom_skins"
+
+# 版本隔离策略 -> i18n key
+_ISOLATION_LABEL_KEYS = {
+    C.ISOLATION_OFF: "settings.ls_iso_off",
+    C.ISOLATION_MODDED: "settings.ls_iso_modded",
+    C.ISOLATION_SNAPSHOT: "settings.ls_iso_snapshot",
+    C.ISOLATION_MODDED_SNAPSHOT: "settings.ls_iso_modded_snapshot",
+    C.ISOLATION_ALL: "settings.ls_iso_all",
+}
+
+# GC 策略 -> i18n key
+_GC_LABEL_KEYS = {
+    C.GC_DEFAULT: "settings.ls_gc_default",
+    C.GC_G1: "settings.ls_gc_g1",
+    C.GC_SERIAL: "settings.ls_gc_serial",
+    C.GC_CMS: "settings.ls_gc_cms",
+}
 
 
 def _physical_memory_mb() -> tuple[int, int]:
@@ -135,7 +153,7 @@ class _AddAccountDialog(QDialog):
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
-        self.setWindowTitle("添加账号")
+        self.setWindowTitle(t("settings.ls_add_title"))
         self.setModal(True)
         self.setWindowFlags(Qt.Dialog | Qt.FramelessWindowHint)
         self.setAttribute(Qt.WA_TranslucentBackground, True)
@@ -145,18 +163,18 @@ class _AddAccountDialog(QDialog):
         ref_window = parent.window() if parent is not None else None
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
-        self._card = Card("添加账号", self)
+        self._card = Card(t("settings.ls_add_title"), self)
         if ref_window is not None:
             self._card.set_reference_window(ref_window)
         outer.addWidget(self._card)
         body = self._card.body_layout
 
-        hint = QLabel("选择要添加的账号类型：")
+        hint = QLabel(t("settings.ls_add_kind_hint"))
         hint.setProperty("fieldLabel", True)
         body.addWidget(hint)
 
-        self._offline_radio = QRadioButton("离线账号（本地昵称，无需联网）")
-        self._ms_radio = QRadioButton("正版账号（微软设备码登录）")
+        self._offline_radio = QRadioButton(t("settings.ls_offline_radio"))
+        self._ms_radio = QRadioButton(t("settings.ls_ms_radio"))
         self._offline_radio.setChecked(True)
         self._offline_radio.toggled.connect(self._sync_mode)
         body.addWidget(self._offline_radio)
@@ -164,18 +182,20 @@ class _AddAccountDialog(QDialog):
 
         name_row = QHBoxLayout()
         name_row.setSpacing(10)
-        name_caption = QLabel("昵称")
+        name_caption = QLabel(t("settings.ls_nickname"))
         name_caption.setProperty("fieldLabel", True)
         self._name_edit = QLineEdit()
         self._name_edit.setMaxLength(16)
-        self._name_edit.setPlaceholderText("输入离线昵称")
+        self._name_edit.setPlaceholderText(t("settings.ls_nickname_placeholder"))
         name_row.addWidget(name_caption)
         name_row.addWidget(self._name_edit, 1)
         body.addLayout(name_row)
 
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
-        buttons.button(QDialogButtonBox.Ok).setText("添加")
-        buttons.button(QDialogButtonBox.Cancel).setText("取消")
+        self._ok_btn = buttons.button(QDialogButtonBox.Ok)
+        self._cancel_btn = buttons.button(QDialogButtonBox.Cancel)
+        self._ok_btn.setText(t("settings.ls_btn_add"))
+        self._cancel_btn.setText(t("settings.ls_btn_cancel"))
         buttons.accepted.connect(self._on_accept)
         buttons.rejected.connect(self.reject)
         body.addWidget(buttons)
@@ -207,9 +227,15 @@ class _AddAccountDialog(QDialog):
 
     def _on_accept(self) -> None:
         if self._kind == "offline" and not self._name_edit.text().strip():
-            QMessageBox.warning(self, C.APP_FULL_NAME, "请输入离线昵称。")
+            QMessageBox.warning(
+                self, C.APP_FULL_NAME, t("settings.ls_need_nickname"))
             return
         self.accept()
+
+    def retranslate(self) -> None:
+        """语言切换时重建本弹窗静态文案（弹窗通常已关闭，兜底处理在屏实例）。"""
+        self.setWindowTitle(t("settings.ls_add_title"))
+        self._card.set_title(t("settings.ls_add_title"))
 
     @property
     def kind(self) -> str:
@@ -225,7 +251,7 @@ class _RenameAccountDialog(QDialog):
 
     def __init__(self, current: str, parent=None) -> None:
         super().__init__(parent)
-        self.setWindowTitle("重命名账号")
+        self.setWindowTitle(t("settings.ls_rename_title"))
         self.setModal(True)
         self.setWindowFlags(Qt.Dialog | Qt.FramelessWindowHint)
         self.setAttribute(Qt.WA_TranslucentBackground, True)
@@ -234,7 +260,7 @@ class _RenameAccountDialog(QDialog):
         ref_window = parent.window() if parent is not None else None
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
-        self._card = Card("重命名账号", self)
+        self._card = Card(t("settings.ls_rename_title"), self)
         if ref_window is not None:
             self._card.set_reference_window(ref_window)
         outer.addWidget(self._card)
@@ -246,8 +272,10 @@ class _RenameAccountDialog(QDialog):
         body.addWidget(self._edit)
 
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
-        buttons.button(QDialogButtonBox.Ok).setText("确定")
-        buttons.button(QDialogButtonBox.Cancel).setText("取消")
+        self._ok_btn = buttons.button(QDialogButtonBox.Ok)
+        self._cancel_btn = buttons.button(QDialogButtonBox.Cancel)
+        self._ok_btn.setText(t("settings.ls_btn_ok"))
+        self._cancel_btn.setText(t("settings.ls_btn_cancel"))
         buttons.accepted.connect(self._on_accept)
         buttons.rejected.connect(self.reject)
         body.addWidget(buttons)
@@ -272,7 +300,8 @@ class _RenameAccountDialog(QDialog):
 
     def _on_accept(self) -> None:
         if not self._edit.text().strip():
-            QMessageBox.warning(self, C.APP_FULL_NAME, "昵称不能为空。")
+            QMessageBox.warning(
+                self, C.APP_FULL_NAME, t("settings.ls_nickname_empty"))
             return
         self.accept()
 
@@ -299,7 +328,7 @@ class _AccountRow(QPushButton):
         lay.setContentsMargins(12, 10, 10, 10)
         lay.setSpacing(10)
 
-        self._tag = QLabel("离线")
+        self._tag = QLabel(t("settings.ls_tag_offline"))
         self._tag.setProperty("accountTag", True)
         self._tag.setFixedHeight(24)
         self._tag.setMinimumWidth(46)
@@ -319,16 +348,18 @@ class _AccountRow(QPushButton):
         self.more_button.setProperty("ghostAction", True)
         self.more_button.setFixedSize(34, 28)
         self.more_button.setCursor(Qt.PointingHandCursor)
-        self.more_button.setToolTip("更多操作")
+        self.more_button.setToolTip(t("settings.ls_more_tooltip"))
         self.more_button.hide()
         lay.addWidget(self.more_button)
 
     def set_state(self, kind: str, name: str, uuid: str) -> None:
-        self._tag.setText("正版" if kind == "microsoft" else "离线")
-        self._name_label.setText(name or "未命名")
+        self._tag.setText(
+            t("settings.ls_tag_official") if kind == "microsoft"
+            else t("settings.ls_tag_offline"))
+        self._name_label.setText(name or t("settings.ls_unnamed"))
         if uuid:
             self._uuid_label.setText(uuid[:8] + "…")
-            self.setToolTip("UUID：" + uuid)
+            self.setToolTip(t("settings.ls_uuid_prefix") + uuid)
         else:
             self._uuid_label.setText("")
             self.setToolTip("")
@@ -348,8 +379,10 @@ class _AccountRow(QPushButton):
 class _AccountMenu(QWidget):
     """三点「更多」磨砂弹出菜单（Qt.Popup：点击外部自动关闭，无边框）。"""
 
-    def __init__(self, parent=None, title: str = "账号操作") -> None:
+    def __init__(self, parent=None, title: str | None = None) -> None:
         super().__init__(parent)
+        if title is None:
+            title = t("settings.ls_account_menu_title")
         self.setWindowTitle(title)
         # NoDropShadowWindowHint：去掉系统沿直角矩形绘制的投影，保证 Card 圆角外不出现方形角。
         self.setWindowFlags(
@@ -506,27 +539,28 @@ class GlobalLaunchConfigPanel(QWidget):
         column.setSpacing(12)
 
         # ---- 卡片 1：版本隔离 ----
-        iso_card = Card("版本隔离")
-        iso_caption = QLabel("隔离策略")
+        iso_card = Card(t("settings.ls_iso_title"))
+        self._iso_card = iso_card
+        iso_caption = QLabel(t("settings.ls_iso_caption"))
         iso_caption.setProperty("fieldLabel", True)
         iso_card.add_widget(iso_caption)
         self._isolation_combo = _GlassComboBox()
         self._isolation_combo.setProperty("versionPicker", True)
         for key in C.ISOLATION_KEYS:
-            self._isolation_combo.addItem(C.ISOLATION_LABELS[key], key)
+            self._isolation_combo.addItem(t(_ISOLATION_LABEL_KEYS[key]), key)
         self._isolation_combo.currentIndexChanged.connect(self._on_isolation_changed)
         iso_card.add_widget(self._isolation_combo)
-        iso_hint = QLabel(
-            "隔离后该版本的存档、配置与模组与其他版本互不干扰；关闭隔离则共享同一目录。")
+        iso_hint = QLabel(t("settings.ls_iso_hint"))
         iso_hint.setProperty("sectionHint", True)
         iso_hint.setWordWrap(True)
         iso_card.add_widget(iso_hint)
         column.addWidget(iso_card)
 
         # ---- 卡片 2：高级功能 ----
-        card = Card("高级功能")
+        card = Card(t("settings.ls_advanced_title"))
+        self._advanced_card = card
 
-        jvm_caption = QLabel("Java 虚拟机参数")
+        jvm_caption = QLabel(t("settings.ls_jvm_caption"))
         jvm_caption.setProperty("fieldLabel", True)
         card.add_widget(jvm_caption)
         self._jvm_edit = QTextEdit()
@@ -539,29 +573,29 @@ class GlobalLaunchConfigPanel(QWidget):
         self._jvm_edit.textChanged.connect(self._on_jvm_changed)
         card.add_widget(self._jvm_edit)
 
-        game_caption = QLabel("游戏参数")
+        game_caption = QLabel(t("settings.ls_game_caption"))
         game_caption.setProperty("fieldLabel", True)
         card.add_widget(game_caption)
         self._game_args = QLineEdit()
-        self._game_args.setPlaceholderText("传给游戏主类的附加参数，留空则使用默认")
+        self._game_args.setPlaceholderText(t("settings.ls_game_placeholder"))
         self._game_args.editingFinished.connect(self._on_game_args)
         card.add_widget(self._game_args)
 
-        pre_caption = QLabel("启动前执行命令")
+        pre_caption = QLabel(t("settings.ls_pre_caption"))
         pre_caption.setProperty("fieldLabel", True)
         card.add_widget(pre_caption)
         self._pre_cmd = QLineEdit()
-        self._pre_cmd.setPlaceholderText("拉起游戏前运行的命令，留空则不执行（后续版本接入）")
+        self._pre_cmd.setPlaceholderText(t("settings.ls_pre_placeholder"))
         self._pre_cmd.editingFinished.connect(self._on_pre_command)
         card.add_widget(self._pre_cmd)
 
         java_row = QHBoxLayout()
-        java_caption = QLabel("Java 列表")
+        java_caption = QLabel(t("settings.ls_java_caption"))
         java_caption.setProperty("fieldLabel", True)
         self._java_combo = _GlassComboBox()
         self._java_combo.setProperty("versionPicker", True)
         self._java_combo.currentIndexChanged.connect(self._on_java_changed)
-        self._java_refresh = QPushButton("刷新")
+        self._java_refresh = QPushButton(t("settings.ls_java_refresh"))
         self._java_refresh.setProperty("dialogButton", True)
         self._java_refresh.setCursor(Qt.PointingHandCursor)
         self._java_refresh.clicked.connect(self._refresh_java_list)
@@ -571,24 +605,24 @@ class GlobalLaunchConfigPanel(QWidget):
         card.add_layout(java_row)
 
         gc_row = QHBoxLayout()
-        gc_caption = QLabel("内存管理")
+        gc_caption = QLabel(t("settings.ls_gc_caption"))
         gc_caption.setProperty("fieldLabel", True)
         self._gc_combo = _GlassComboBox()
         self._gc_combo.setProperty("versionPicker", True)
         for key in C.GC_KEYS:
-            self._gc_combo.addItem(C.GC_LABELS[key], key)
+            self._gc_combo.addItem(t(_GC_LABEL_KEYS[key]), key)
         self._gc_combo.currentIndexChanged.connect(self._on_gc_changed)
         gc_row.addWidget(gc_caption)
         gc_row.addWidget(self._gc_combo, 1)
         card.add_layout(gc_row)
 
-        mem_caption = QLabel("内存分配")
+        mem_caption = QLabel(t("settings.ls_mem_caption"))
         mem_caption.setProperty("fieldLabel", True)
         card.add_widget(mem_caption)
 
         self._mem_group = QButtonGroup(self)
-        self._mem_auto = QRadioButton("自动配置")
-        self._mem_custom = QRadioButton("自定义")
+        self._mem_auto = QRadioButton(t("settings.ls_mem_auto"))
+        self._mem_custom = QRadioButton(t("settings.ls_mem_custom"))
         self._mem_group.addButton(self._mem_auto)
         self._mem_group.addButton(self._mem_custom)
         self._mem_auto.toggled.connect(self._on_memory_mode)
@@ -610,7 +644,7 @@ class GlobalLaunchConfigPanel(QWidget):
         mem_slider_row.addWidget(self._mem_value)
         card.add_layout(mem_slider_row)
 
-        self._mem_optimize = QCheckBox("启动游戏前进行内存优化")
+        self._mem_optimize = QCheckBox(t("settings.ls_mem_optimize"))
         self._mem_optimize.toggled.connect(self._on_memory_optimize)
         card.add_widget(self._mem_optimize)
 
@@ -622,10 +656,10 @@ class GlobalLaunchConfigPanel(QWidget):
         self._mem_info.setProperty("sectionHint", True)
         card.add_widget(self._mem_info)
 
-        self._wrapper = QCheckBox("禁用 Java Launch Wrapper")
-        self._unsafe = QCheckBox("禁用 LWJGL Unsafe Agent")
-        self._gpu = QCheckBox("使用高性能显卡")
-        self._ssl = QCheckBox("在正版登录时验证 SSL 证书")
+        self._wrapper = QCheckBox(t("settings.ls_chk_wrapper"))
+        self._unsafe = QCheckBox(t("settings.ls_chk_unsafe"))
+        self._gpu = QCheckBox(t("settings.ls_chk_gpu"))
+        self._ssl = QCheckBox(t("settings.ls_chk_ssl"))
         for check, attr in (
             (self._wrapper, "disable_launch_wrapper"),
             (self._unsafe, "disable_lwjgl_unsafe"),
@@ -725,11 +759,11 @@ class GlobalLaunchConfigPanel(QWidget):
         current = self._config.java_path
         self._java_combo.blockSignals(True)
         self._java_combo.clear()
-        self._java_combo.addItem("自动探测（推荐）", "")
+        self._java_combo.addItem(t("settings.ls_java_auto"), "")
         entries = java_runtime.list_java()
         selected = 0
         for index, entry in enumerate(entries, start=1):
-            version = entry.get("version") or "未知版本"
+            version = entry.get("version") or t("settings.ls_java_unknown")
             self._java_combo.addItem(f"{version} · {entry['path']}", entry["path"])
             if entry["path"] == current:
                 selected = index
@@ -789,15 +823,37 @@ class GlobalLaunchConfigPanel(QWidget):
         allocated = self._allocated_mb()
         if total_mb <= 0:
             self._mem_bar.setValue(0)
-            self._mem_info.setText(f"游戏分配：{allocated} MB")
+            self._mem_info.setText(
+                t("settings.ls_mem_info_allocated", mb=allocated))
             return
         used_mb = total_mb - avail_mb
         ratio = int(used_mb / total_mb * 100)
         self._mem_bar.setValue(max(0, min(100, ratio)))
         self._mem_info.setText(
-            f"已使用内存 {used_mb / 1024:.1f} GB / {total_mb / 1024:.1f} GB"
-            f"　　游戏分配 {allocated / 1024:.1f} GB"
+            t(
+                "settings.ls_mem_info_used",
+                used="%.1f" % (used_mb / 1024),
+                total="%.1f" % (total_mb / 1024),
+                alloc="%.1f" % (allocated / 1024),
+            )
         )
+
+    @staticmethod
+    def _retranslate_combo(combo: QComboBox, label_keys: dict) -> None:
+        for i in range(combo.count()):
+            key = label_keys.get(combo.itemData(i))
+            if key is not None:
+                combo.setItemText(i, t(key))
+
+    def retranslate(self) -> None:
+        """语言切换时重建两张卡标题、下拉项与全部动态文案。"""
+        self._iso_card.set_title(t("settings.ls_iso_title"))
+        self._advanced_card.set_title(t("settings.ls_advanced_title"))
+        self._retranslate_combo(self._isolation_combo, _ISOLATION_LABEL_KEYS)
+        self._retranslate_combo(self._gc_combo, _GC_LABEL_KEYS)
+        self._java_refresh.setText(t("settings.ls_java_refresh"))
+        # refresh 会重建 Java 列表（含自动探测项）与内存信息
+        self.refresh()
 
 
 class LaunchSettingsPage(QWidget):
@@ -847,7 +903,8 @@ class LaunchSettingsPage(QWidget):
     # 1) 账号管理
     # ------------------------------------------------------------------ #
     def _build_account_section(self) -> None:
-        card = Card("账号管理")
+        card = Card(t("settings.ls_account_title"))
+        self._account_card = card
         # 单个当前账号行；所有操作收敛到悬停浮现的三点菜单。
         self._account_row = _AccountRow()
         self._account_row.more_button.clicked.connect(self._open_account_menu)
@@ -883,7 +940,7 @@ class LaunchSettingsPage(QWidget):
 
     def _open_account_menu(self) -> None:
         menu = _AccountMenu(self)
-        menu.add_item("＋ 添加账号", self._open_add_account_dialog)
+        menu.add_item(t("settings.ls_menu_add"), self._open_add_account_dialog)
 
         # 存在其他可切换的离线账号时，给出统一「切换账号」入口（二级弹窗选择）。
         kind, current_name, _ = self._current_account()
@@ -892,18 +949,18 @@ class LaunchSettingsPage(QWidget):
         # 离线态下若本地仍保留正版凭据，也可通过该入口切回正版。
         has_saved_official = kind == "offline" and self._saved_official() is not None
         if others or has_saved_official:
-            menu.add_item("切换账号", self._open_switch_menu)
+            menu.add_item(t("settings.ls_menu_switch"), self._open_switch_menu)
 
         menu.add_separator()
         if kind == "offline":
-            menu.add_item("重命名账号", self._rename_current_account)
-        menu.add_item("导入皮肤", self._import_skin)
-        menu.add_item("导出皮肤", self._export_skin)
+            menu.add_item(t("settings.ls_menu_rename"), self._rename_current_account)
+        menu.add_item(t("settings.ls_menu_import_skin"), self._import_skin)
+        menu.add_item(t("settings.ls_menu_export_skin"), self._export_skin)
         menu.add_separator()
         if kind == "microsoft":
-            menu.add_item("退出登录", self._logout_official, danger=True)
+            menu.add_item(t("settings.ls_menu_logout"), self._logout_official, danger=True)
         else:
-            menu.add_item("移除账号", self._remove_current_account, danger=True)
+            menu.add_item(t("settings.ls_menu_remove"), self._remove_current_account, danger=True)
 
         menu.popup_below(self._account_row.more_button)
 
@@ -911,18 +968,20 @@ class LaunchSettingsPage(QWidget):
         """构建二级弹窗：正版条目置顶（当前正版标注当前；离线态列已保存正版可切回），
         随后列全部离线账号，当前离线账号标注「（当前）」。"""
         kind, current_name, _uuid = self._current_account()
-        sub = _AccountMenu(self, title="切换账号")
+        sub = _AccountMenu(self, title=t("settings.ls_menu_switch"))
         saved = self._saved_official()
         if kind == "microsoft":
             # 当前正版：置顶标注当前，点击仅关闭弹窗。
-            sub.add_item(current_name + "（当前）", lambda: None)
+            sub.add_item(
+                current_name + t("settings.ls_current_suffix"), lambda: None)
         elif saved:
             # 离线态但本地保留正版凭据：列出该正版账号，点击静默续期切回。
             sub.add_item(str(saved.get("name") or ""), self._switch_to_official)
         # 离线账号：当前离线昵称标注当前，其余点击即切换。
         for name in self._config.offline_accounts:
             if kind == "offline" and name == current_name:
-                sub.add_item(name + "（当前）", lambda: None)
+                sub.add_item(
+                    name + t("settings.ls_current_suffix"), lambda: None)
             else:
                 sub.add_item(name, lambda n=name: self._switch_to_offline(n))
         return sub
@@ -946,7 +1005,7 @@ class LaunchSettingsPage(QWidget):
         if new_name in accounts:
             QMessageBox.information(
                 self, C.APP_FULL_NAME,
-                f"离线账号「{new_name}」已存在，无法重名。")
+                t("settings.ls_rename_exists", name=new_name))
             return
         self._config.player_name = new_name
         if old_name in accounts:
@@ -965,7 +1024,7 @@ class LaunchSettingsPage(QWidget):
         answer = QMessageBox.question(
             self,
             C.APP_FULL_NAME,
-            f"确定移除离线账号「{name}」吗？移除后将切换到其他账号。",
+            t("settings.ls_remove_confirm", name=name),
             QMessageBox.Yes | QMessageBox.No,
             QMessageBox.No,
         )
@@ -994,7 +1053,9 @@ class LaunchSettingsPage(QWidget):
         accounts = self._config.offline_accounts
         if name in accounts:
             if notify:
-                QMessageBox.information(self, C.APP_FULL_NAME, f"离线账号「{name}」已存在。")
+                QMessageBox.information(
+                    self, C.APP_FULL_NAME,
+                    t("settings.ls_add_exists", name=name))
             return
         accounts.append(name)
         self._config.offline_accounts = accounts
@@ -1049,7 +1110,7 @@ class LaunchSettingsPage(QWidget):
         self._switch_worker = None
         QMessageBox.information(
             self, C.APP_FULL_NAME,
-            "正版登录态已失效，需要重新登录。" + str(message or ""))
+            t("settings.ls_official_expired") + str(message or ""))
 
     def shutdown(self) -> None:
         """窗口关闭前等待在途的切回正版线程收尾，避免 QThread 被析构触发原生崩溃。"""
@@ -1094,7 +1155,7 @@ class LaunchSettingsPage(QWidget):
         answer = QMessageBox.question(
             self,
             C.APP_FULL_NAME,
-            "确定退出当前正版账号吗？退出后将回到离线模式。",
+            t("settings.ls_logout_confirm"),
             QMessageBox.Yes | QMessageBox.No,
             QMessageBox.No,
         )
@@ -1118,7 +1179,7 @@ class LaunchSettingsPage(QWidget):
 
     def _import_skin(self) -> None:
         src, _ = QFileDialog.getOpenFileName(
-            self, "选择皮肤图片", "", "皮肤图片 (*.png *.jpg *.jpeg)"
+            self, t("settings.ls_skin_dialog"), "", t("settings.ls_skin_filter")
         )
         if not src:
             return
@@ -1129,17 +1190,24 @@ class LaunchSettingsPage(QWidget):
             shutil.copyfile(src, dst)
             self._config.custom_skin = dst
             self._config.save()
-            QMessageBox.information(self, C.APP_FULL_NAME, "皮肤已导入，重启后在角色预览中生效。")
+            QMessageBox.information(
+                self, C.APP_FULL_NAME, t("settings.ls_skin_imported"))
         except OSError as exc:
-            QMessageBox.warning(self, C.APP_FULL_NAME, f"皮肤导入失败：{exc}")
+            QMessageBox.warning(
+                self, C.APP_FULL_NAME,
+                t("settings.ls_skin_import_failed", err=exc))
 
     def _export_skin(self) -> None:
         src = self._config.custom_skin
         if not src or not os.path.isfile(src):
-            QMessageBox.information(self, C.APP_FULL_NAME, "当前没有可导出的本地皮肤文件。")
+            QMessageBox.information(
+                self, C.APP_FULL_NAME, t("settings.ls_no_skin_export"))
             return
         dst, _ = QFileDialog.getSaveFileName(
-            self, "导出皮肤", os.path.basename(src), "皮肤图片 (*.png)"
+            self,
+            t("settings.ls_skin_export_dialog"),
+            os.path.basename(src),
+            t("settings.ls_skin_export_filter"),
         )
         if not dst:
             return
@@ -1147,6 +1215,9 @@ class LaunchSettingsPage(QWidget):
             import shutil
 
             shutil.copyfile(src, dst)
-            QMessageBox.information(self, C.APP_FULL_NAME, "皮肤已导出。")
+            QMessageBox.information(
+                self, C.APP_FULL_NAME, t("settings.ls_skin_exported"))
         except OSError as exc:
-            QMessageBox.warning(self, C.APP_FULL_NAME, f"皮肤导出失败：{exc}")
+            QMessageBox.warning(
+                self, C.APP_FULL_NAME,
+                t("settings.ls_skin_export_failed", err=exc))

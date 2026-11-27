@@ -53,8 +53,7 @@ from PySide6.QtWidgets import (
 
 from .. import constants as C
 from .. import game_dirs
-from ..content_install import KIND_LABELS
-from ..modpack_install import PHASE_LABELS
+from ..i18n import t
 from ..content_search import (
     DEFAULT_LIMIT,
     latest_releases,
@@ -92,8 +91,48 @@ _PICKER_WIDTH = 400
 _PICKER_MAX_LIST = 220
 _PICKER_RADIUS = 18
 
-# 单文件内容下载的三阶段清单（对齐 PCL2 竖向卡片）。
-_CONTENT_PHASES = ("解析下载文件", "下载文件", "校验并完成")
+# 单文件内容下载的三阶段语言键（对齐 PCL2 竖向卡片）。
+_CONTENT_PHASE_KEYS = (
+    "download.phase_resolve",
+    "download.phase_download",
+    "download.phase_verify",
+)
+
+# 内容分类 kind → 复用大分类标签键（中文原意一致）。
+_KIND_CAT_KEY = {
+    "mod": "download.cat_mod",
+    "shader": "download.cat_shader",
+    "resourcepack": "download.cat_resource",
+    "datapack": "download.cat_data",
+    "modpack": "download.cat_modpack",
+}
+
+# 整合包安装的八阶段语言键（对齐 modpack_install.PHASE_LABELS）。
+_MODPACK_PHASE_KEYS = (
+    "download.mp_phase_file",
+    "download.mp_phase_deps",
+    "download.mp_phase_libs",
+    "download.mp_phase_assets",
+    "download.mp_phase_core",
+    "download.mp_phase_loader_libs",
+    "download.mp_phase_contents",
+    "download.mp_phase_finish",
+)
+
+
+def kind_label(kind: str) -> str:
+    """本地化内容分类名；未知 kind 回退到 mod 标签。"""
+    return t(_KIND_CAT_KEY.get(kind, "download.cat_mod"))
+
+
+def content_phases() -> list[str]:
+    """单文件下载三阶段的当前语言文本。"""
+    return [t(key) for key in _CONTENT_PHASE_KEYS]
+
+
+def modpack_phases() -> list[str]:
+    """整合包八阶段的当前语言文本。"""
+    return [t(key) for key in _MODPACK_PHASE_KEYS]
 
 # 占位图缓存（按尺寸）。
 _PLACEHOLDER_CACHE: dict[int, QPixmap] = {}
@@ -273,49 +312,50 @@ class ContentCard(QFrame):
         desc.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         col.addWidget(desc, 1)
 
-        meta = QLabel(
-            "作者：%s　·　下载量：%s"
-            % (item.get("author", "—"), _format_count(item.get("downloads", 0)))
-        )
-        meta.setObjectName("contentCardMeta")
-        meta.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
-        col.addWidget(meta)
+        self._author = item.get("author", "—")
+        self._downloads = item.get("downloads", 0)
+        self._meta = QLabel(self._meta_text())
+        self._meta.setObjectName("contentCardMeta")
+        self._meta.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        col.addWidget(self._meta)
 
         # v1.3.8.0：mod 卡片标注「这是什么加载器」（仅模组分类，从 categories 提取）。
+        self._card_loaders: list[str] = []
+        self._loader_lbl: QLabel | None = None
         if kind == "mod":
             loaders = item.get("loaders") or mod_loaders(
                 item.get("categories"))
             if loaders:
-                loader_lbl = QLabel("加载器：%s" % "、".join(loaders))
-                loader_lbl.setObjectName("contentCardLoaders")
+                self._card_loaders = list(loaders)
+                self._loader_lbl = QLabel(self._loader_text())
+                self._loader_lbl.setObjectName("contentCardLoaders")
                 # 加载器较多时自动换行完整显示，不被窄列裁切；同网格行高度自动对齐。
-                loader_lbl.setWordWrap(True)
-                loader_lbl.setSizePolicy(QSizePolicy.Ignored,
-                                         QSizePolicy.Preferred)
-                loader_lbl.setToolTip(
-                    _wrap_list_tooltip("这个模组支持的加载器：", loaders, 6))
-                col.addWidget(loader_lbl)
+                self._loader_lbl.setWordWrap(True)
+                self._loader_lbl.setSizePolicy(QSizePolicy.Ignored,
+                                               QSizePolicy.Preferred)
+                self._loader_lbl.setToolTip(
+                    _wrap_list_tooltip(t("download.card_loader_tip"),
+                                       self._card_loaders, 6))
+                col.addWidget(self._loader_lbl)
 
         # v1.3.7.0：卡片上标注支持哪些游戏版本（只列最新 3 个正式版，完整列表见 tooltip）。
-        rels = release_versions(item.get("supported_versions"))
-        newest = latest_releases(item.get("supported_versions"), 3)
-        if newest:
-            ver_text = "支持：%s 等 %s 个正式版" % ("、".join(newest), len(rels))
-        else:
-            ver_text = "支持：%s" % "、".join(
-                (item.get("supported_versions") or [])[:3]) or "版本信息缺失"
-        ver = QLabel(ver_text)
-        ver.setObjectName("contentCardVersions")
-        ver.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
-        if rels:
-            ordered = sorted(rels, key=version_key, reverse=True)
-            ver.setToolTip(_wrap_list_tooltip("支持的正式版：", ordered, 6))
-        col.addWidget(ver)
+        supported = item.get("supported_versions")
+        self._rels = release_versions(supported)
+        self._newest = latest_releases(supported, 3)
+        self._fallback_versions = (supported or [])[:3]
+        self._ver = QLabel(self._version_text())
+        self._ver.setObjectName("contentCardVersions")
+        self._ver.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        if self._rels:
+            ordered = sorted(self._rels, key=version_key, reverse=True)
+            self._ver.setToolTip(
+                _wrap_list_tooltip(t("download.card_version_tip"), ordered, 6))
+        col.addWidget(self._ver)
 
         row.addLayout(col, 1)
 
         # v1.3.11.0：整合包下载已支持（选版本 + 命名 + 新建隔离实例），按钮统一启用。
-        self._download_btn = QPushButton("下载")
+        self._download_btn = QPushButton(t("download.download"))
         self._download_btn.setObjectName("contentCardDownloadBtn")
         self._download_btn.setFixedSize(_CARD_BTN_WIDTH, _CARD_BTN_HEIGHT)
         self._download_btn.setCursor(Qt.PointingHandCursor)
@@ -323,6 +363,24 @@ class ContentCard(QFrame):
             lambda: self.downloadClicked.emit(self._item)
         )
         row.addWidget(self._download_btn, 0, Qt.AlignBottom)
+
+    def _meta_text(self) -> str:
+        return t("download.card_meta",
+                 author=self._author,
+                 downloads=_format_count(self._downloads))
+
+    def _loader_text(self) -> str:
+        return t("download.card_loaders",
+                 loaders="、".join(self._card_loaders))
+
+    def _version_text(self) -> str:
+        if self._newest:
+            return t("download.card_versions_many",
+                     versions="、".join(self._newest),
+                     total=len(self._rels))
+        joined = "、".join(self._fallback_versions)
+        return (t("download.card_versions", versions=joined)
+                if joined else t("download.card_version_missing"))
 
     def paintEvent(self, event) -> None:  # noqa: N802 (Qt 重写约定)
         """片内局部磨砂卡片底板：只模糊本卡片正后方那一小块壁纸。
@@ -359,6 +417,21 @@ class ContentCard(QFrame):
                 label.setText(label.fontMetrics().elidedText(
                     full, Qt.ElideRight, width))
 
+    def retranslate(self) -> None:
+        """语言切换：刷新作者 / 下载量、加载器、支持版本与下载按钮。"""
+        self._meta.setText(self._meta_text())
+        if self._loader_lbl is not None:
+            self._loader_lbl.setText(self._loader_text())
+            self._loader_lbl.setToolTip(
+                _wrap_list_tooltip(t("download.card_loader_tip"),
+                                   self._card_loaders, 6))
+        self._ver.setText(self._version_text())
+        if self._rels:
+            ordered = sorted(self._rels, key=version_key, reverse=True)
+            self._ver.setToolTip(
+                _wrap_list_tooltip(t("download.card_version_tip"), ordered, 6))
+        self._download_btn.setText(t("download.download"))
+
 
 class ContentVersionPicker(QFrame):
     """视图内玻璃浮层：选择把当前内容下载到哪个已安装游戏版本。
@@ -383,7 +456,7 @@ class ContentVersionPicker(QFrame):
 
         title_row = QHBoxLayout()
         title_row.setSpacing(8)
-        self._title = QLabel("下载到哪个版本")
+        self._title = QLabel(t("download.picker_title"))
         self._title.setObjectName("contentPickerTitle")
         self._title.setFixedHeight(22)
         title_row.addWidget(self._title, 1)
@@ -427,14 +500,14 @@ class ContentVersionPicker(QFrame):
         btn_row = QHBoxLayout()
         btn_row.setSpacing(10)
         btn_row.addStretch(1)
-        self._cancel_btn = QPushButton("取消")
+        self._cancel_btn = QPushButton(t("download.dialog_cancel"))
         self._cancel_btn.setObjectName("contentPickerCancel")
         self._cancel_btn.setFixedSize(72, 32)
         self._cancel_btn.setCursor(Qt.PointingHandCursor)
         self._cancel_btn.clicked.connect(self._on_cancel)
         btn_row.addWidget(self._cancel_btn)
 
-        self._ok_btn = QPushButton("下载")
+        self._ok_btn = QPushButton(t("download.download"))
         self._ok_btn.setObjectName("contentPickerOk")
         self._ok_btn.setFixedSize(88, 32)
         self._ok_btn.setCursor(Qt.PointingHandCursor)
@@ -467,22 +540,30 @@ class ContentVersionPicker(QFrame):
                  overwrite: bool = False, overwrite_name: str = "") -> None:
         """按条目与已安装版本列表铺开浮层；``overwrite`` 时直接用于覆盖确认。"""
         self._overwrite = overwrite
+        self._picker_kind = kind
+        self._picker_item = item
+        self._overwrite_name = overwrite_name
         self._build_list(entries, kind, item)
-        self._title.setText("确认覆盖同名文件" if overwrite else "下载到哪个版本")
+        self._title.setText(
+            t("download.picker_overwrite_title") if overwrite
+            else t("download.picker_title"))
         self._subtitle.setText(
-            "「%s」→ %s目录" % (item.get("title", ""), KIND_LABELS.get(kind, kind))
-        )
-        hints = {
-            "mod": "文件会下到目标版本的 mods 目录，进游戏即加载。",
-            "shader": "文件会下到 shaderpacks 目录，需在游戏内启用（要装 Iris 或 OptiFine）。",
-            "resourcepack": "文件会下到 resourcepacks 目录，进游戏后在选项里启用。",
-            "datapack": "文件会下到版本的 datapacks 目录，存档内需启用数据包。",
+            t("download.picker_subtitle",
+              title=item.get("title", ""), kind=kind_label(kind)))
+        hint_keys = {
+            "mod": "download.hint_mod",
+            "shader": "download.hint_shader",
+            "resourcepack": "download.hint_resourcepack",
+            "datapack": "download.hint_datapack",
         }
-        footer = hints.get(kind, "")
+        footer = t(hint_keys[kind]) if kind in hint_keys else ""
         if overwrite:
-            footer = "目标目录已有「%s」，是否覆盖？" % overwrite_name
+            footer = t("download.picker_overwrite_footer",
+                       name=overwrite_name)
         self._footer.setText(footer)
-        self._ok_btn.setText("覆盖下载" if overwrite else "下载")
+        self._ok_btn.setText(
+            t("download.picker_overwrite_btn") if overwrite
+            else t("download.download"))
         self.reposition()
         self.show()
         self.raise_()
@@ -511,20 +592,32 @@ class ContentVersionPicker(QFrame):
             parts = [alias or mc_ver]
             if mc_ver and mc_ver != (alias or ""):
                 parts.append(mc_ver)
-            parts.append(C.LOADER_LABELS.get(loader_key, loader_key or "原版游戏"))
+            if loader_key:
+                loader_text = C.LOADER_LABELS.get(loader_key, loader_key)
+            else:
+                loader_text = t("download.loader_vanilla")
+            parts.append(loader_text)
             full_label = "　·　".join(p for p in parts if p)
             label = full_label
             if len(label) > 30:  # 名字过长的版本按字数截断，完整内容放 tooltip。
                 label = label[:29] + "…"
-            btn = QPushButton(label if compatible else label + "（不支持）")
+            if compatible:
+                btn = QPushButton(label)
+            else:
+                btn = QPushButton(label + t("download.picker_unsupported"))
             btn.setProperty("versionOption", True)
             btn.setCheckable(True)
             btn.setFixedHeight(34)
             btn.setCursor(Qt.PointingHandCursor if compatible else Qt.ArrowCursor)
-            btn.setToolTip("版本：%s\n隔离目录：versions/%s" % (full_label, alias)
-                           if compatible else
-                           "「%s」不支持游戏版本 %s，无法下载"
-                           % ((item or {}).get("title", ""), mc_ver))
+            if compatible:
+                btn.setToolTip(
+                    t("download.picker_compat_tip",
+                      label=full_label, alias=alias))
+            else:
+                btn.setToolTip(
+                    t("download.picker_incompat_tip",
+                      title=(item or {}).get("title", ""),
+                      mc=mc_ver))
             if not compatible:
                 btn.setEnabled(False)
             self._group.addButton(btn)
@@ -571,6 +664,21 @@ class ContentVersionPicker(QFrame):
         self.hide()
         self.confirmed.emit(entry, self._overwrite)
 
+    def retranslate(self) -> None:
+        """语言切换：重建列表与文案，并恢复原先选中的目标版本。"""
+        if not getattr(self, "_picker_kind", "") or not self._entries:
+            return
+        prev_index = -1
+        checked = self._group.checkedButton()
+        if checked is not None:
+            prev_index = self._group.buttons().index(checked)
+        self.open_for(self._picker_item, self._entries, self._picker_kind,
+                      overwrite=self._overwrite,
+                      overwrite_name=self._overwrite_name)
+        buttons = self._group.buttons()
+        if 0 <= prev_index < len(buttons):
+            buttons[prev_index].setChecked(True)
+
 
 class PaginationBar(QFrame):
     """分页栏：上一页 / 页码按钮 / 下一页 / 页码信息，点击发 pageChanged。"""
@@ -589,7 +697,7 @@ class PaginationBar(QFrame):
         root.setContentsMargins(0, 6, 0, 2)
         root.setSpacing(6)
 
-        self._prev = QPushButton("上一页")
+        self._prev = QPushButton(t("download.page_prev"))
         self._prev.setObjectName("pageNavBtn")
         self._prev.setCursor(Qt.PointingHandCursor)
         self._prev.clicked.connect(lambda: self._go(self._page - 1))
@@ -601,13 +709,13 @@ class PaginationBar(QFrame):
         self._pages_layout.setSpacing(5)
         root.addWidget(self._pages_holder)
 
-        self._next = QPushButton("下一页")
+        self._next = QPushButton(t("download.page_next"))
         self._next.setObjectName("pageNavBtn")
         self._next.setCursor(Qt.PointingHandCursor)
         self._next.clicked.connect(lambda: self._go(self._page + 1))
         root.addWidget(self._next)
 
-        self._info = QLabel("第 1 / 1 页")
+        self._info = QLabel(t("download.page_info", page=1, total=1))
         self._info.setObjectName("pageInfo")
         root.addWidget(self._info)
         root.addStretch(1)
@@ -664,7 +772,14 @@ class PaginationBar(QFrame):
             self._pages_layout.addWidget(btn)
         self._prev.setEnabled(self._page > 1)
         self._next.setEnabled(self._page < self._total_pages)
-        self._info.setText("第 %s / %s 页" % (self._page, self._total_pages))
+        self._info.setText(
+            t("download.page_info", page=self._page, total=self._total_pages))
+
+    def retranslate(self) -> None:
+        """语言切换：刷新上一页 / 下一页按钮并重建页码与信息。"""
+        self._prev.setText(t("download.page_prev"))
+        self._next.setText(t("download.page_next"))
+        self._rebuild()
 
 
 class ContentSearchView(QWidget):
@@ -676,6 +791,7 @@ class ContentSearchView(QWidget):
     def __init__(self, kind: str, hint: str, parent=None) -> None:
         super().__init__(parent)
         self._kind = kind
+        self._hint_key = hint
         self._worker: ContentSearchWorker | None = None
         self._install_worker: ContentInstallWorker | None = None
         self._task_dialog: TaskProgressDialog | None = None
@@ -703,12 +819,12 @@ class ContentSearchView(QWidget):
         search_row = QHBoxLayout()
         search_row.setSpacing(10)
         self._input = QLineEdit()
-        self._input.setPlaceholderText(hint)
+        self._input.setPlaceholderText(t(self._hint_key))
         self._input.setFixedHeight(_BTN_HEIGHT)
         self._input.returnPressed.connect(self._on_search)
         search_row.addWidget(self._input, 1)
 
-        self._search_btn = QPushButton("搜索")
+        self._search_btn = QPushButton(t("download.search_btn"))
         self._search_btn.setProperty("contentSearchBtn", True)
         self._search_btn.setFixedSize(_BTN_WIDTH, _BTN_HEIGHT)
         self._search_btn.setCursor(Qt.PointingHandCursor)
@@ -716,7 +832,7 @@ class ContentSearchView(QWidget):
         search_row.addWidget(self._search_btn)
         outer.addLayout(search_row)
 
-        self._status = QLabel("输入关键词后点击「搜索」，也可直接搜索浏览热门内容。")
+        self._status = QLabel(t("download.status_initial"))
         self._status.setObjectName("contentStatus")
         outer.addWidget(self._status)
 
@@ -765,7 +881,8 @@ class ContentSearchView(QWidget):
 
     def _on_search(self) -> None:
         if self._install_worker is not None and self._install_worker.isRunning():
-            QMessageBox.information(self, C.APP_FULL_NAME, "正在下载内容，请等这次下载完成再搜索。")
+            QMessageBox.information(self, C.APP_FULL_NAME,
+                                    t("download.busy_search"))
             return
         self._query = self._input.text().strip()
         self._page = 1
@@ -774,7 +891,8 @@ class ContentSearchView(QWidget):
     def _goto_page(self, page: int) -> None:
         """分页栏翻页：同一 query、offset 递增，每页内容不重复。"""
         if self._install_worker is not None and self._install_worker.isRunning():
-            QMessageBox.information(self, C.APP_FULL_NAME, "正在下载内容，请等这次下载完成再翻页。")
+            QMessageBox.information(self, C.APP_FULL_NAME,
+                                    t("download.busy_page"))
             return
         self._page = page
         self._run_search()
@@ -785,7 +903,8 @@ class ContentSearchView(QWidget):
             self._worker.wait(2000)
         self._clear_grid()
         self._set_busy(True)
-        self._status.setText("正在搜索，请稍候…（第 %s 页）" % self._page)
+        self._status.setText(
+            t("download.status_searching", page=self._page))
 
         offset = (self._page - 1) * DEFAULT_LIMIT
         worker = ContentSearchWorker(self._kind, query=self._query,
@@ -800,18 +919,19 @@ class ContentSearchView(QWidget):
         items = result.get("items", [])
         if not items:
             self._pagination.hide()
-            self._status.setText("没有找到匹配的内容，换个关键词试试。")
+            self._status.setText(t("download.status_empty"))
             return
         # 总页数按 total_hits 与每页条数折算；第一页写缓存，后续页仅内存浏览不落缓存。
         total_hits = result.get("total_hits", 0)
         self._total_pages = max(1, math.ceil(total_hits / DEFAULT_LIMIT))
         if self._page == 1:
-            head = "共找到 %s 个结果，当前展示第 1 页 %s 个（数据与图片已保存到本地文件夹）。"
+            self._status.setText(
+                t("download.status_results_first",
+                  total=total_hits, shown=len(items)))
         else:
-            head = "共找到 %s 个结果，当前第 %s 页，展示 %s 个（本页不写缓存，可直接下载）。"
-        self._status.setText(head % (total_hits, self._page, len(items))
-                             if self._page != 1
-                             else head % (total_hits, len(items)))
+            self._status.setText(
+                t("download.status_results_page",
+                  total=total_hits, page=self._page, shown=len(items)))
         self._clear_grid()
         for index, item in enumerate(items):
             card = ContentCard(item, self._kind, self._container)
@@ -828,11 +948,13 @@ class ContentSearchView(QWidget):
 
     def _on_failed(self, reason: str) -> None:
         self._set_busy(False)
-        self._status.setText(reason + "，请检查网络后重试。")
+        self._status.setText(
+            t("download.status_failed", reason=reason))
 
     def _set_busy(self, busy: bool) -> None:
         self._search_btn.setEnabled(not busy)
-        self._search_btn.setText("搜索中…" if busy else "搜索")
+        self._search_btn.setText(
+            t("download.searching_btn") if busy else t("download.search_btn"))
 
     def _clear_grid(self) -> None:
         while self._grid.count():
@@ -854,15 +976,15 @@ class ContentSearchView(QWidget):
             self._start_modpack_flow(item)
             return
         if self._install_worker is not None and self._install_worker.isRunning():
-            QMessageBox.information(self, C.APP_FULL_NAME, "正在下载内容，请等这次下载完成。")
+            QMessageBox.information(self, C.APP_FULL_NAME,
+                                    t("download.busy_general"))
             return
 
         entries = game_dirs.scan_installed_entries()
         if not entries:
             QMessageBox.information(
                 self, C.APP_FULL_NAME,
-                "还没有已安装的游戏版本。请先到「原版游戏」分类下载安装一个版本，"
-                "再把「%s」下进去。" % KIND_LABELS.get(self._kind, "内容"))
+                t("download.no_installed", kind=kind_label(self._kind)))
             return
 
         # v1.3.7.0：所有已安装版本都不兼容时，明确提醒无法下载，不打开选择浮层。
@@ -870,13 +992,16 @@ class ContentSearchView(QWidget):
         if supported and not any(
             (e.get("mc_version") or e.get("alias")) in supported for e in entries
         ):
-            kind_name = KIND_LABELS.get(self._kind, "内容")
             newest = latest_releases(item.get("supported_versions"), 5)
-            QMessageBox.warning(
-                self, C.APP_FULL_NAME,
-                "「%s」不支持你已安装的任何游戏版本，无法下载这个%s。"
-                % (item.get("title", ""), kind_name)
-                + ("\n\n它支持的正式版：%s" % "、".join(newest) if newest else ""))
+            base = t("download.incompat_title",
+                     title=item.get("title", ""),
+                     kind=kind_label(self._kind))
+            if newest:
+                message = base + t("download.incompat_versions",
+                                   versions="、".join(newest))
+            else:
+                message = base
+            QMessageBox.warning(self, C.APP_FULL_NAME, message)
             return
 
         self._pending_item = item
@@ -898,7 +1023,8 @@ class ContentSearchView(QWidget):
         self._install_outcome = ""
         self._failed_reason = ""
         self._exists_path = ""
-        self._status.setText("正在解析 %s 的下载文件…" % item.get("title", ""))
+        self._status.setText(
+            t("download.status_resolving", title=item.get("title", "")))
         worker = ContentInstallWorker(
             item.get("project_id", ""),
             self._kind,
@@ -917,7 +1043,9 @@ class ContentSearchView(QWidget):
         self._install_worker = worker
 
         dialog = TaskProgressDialog(
-            "%s 下载中" % str(item.get("title") or ""), _CONTENT_PHASES, self)
+            t("download.content_download_title",
+              title=str(item.get("title") or "")),
+            content_phases(), self)
         self._task_dialog = dialog
         dialog.mark_phase_running(0)
         dialog.cancelRequested.connect(worker.requestInterruption)
@@ -933,7 +1061,8 @@ class ContentSearchView(QWidget):
         elif outcome == "exists":
             self._open_overwrite_picker(self._exists_path)
         elif outcome == "succeeded":
-            self._status.setText("已下载到 versions/%s。" % alias)
+            self._status.setText(
+                t("download.status_downloaded", alias=alias))
             self.contentChanged.emit(alias)
         self._pending_item = None
         self._pending_entry = None
@@ -943,7 +1072,8 @@ class ContentSearchView(QWidget):
         if self._pending_item is None or self._pending_entry is None:
             return
         name = os.path.basename(path)
-        self._status.setText("目标目录已有「%s」，等待确认是否覆盖。" % name)
+        self._status.setText(
+            t("download.status_await_overwrite", name=name))
         entries = [self._pending_entry]
         self._picker.open_for(self._pending_item, entries, self._kind,
                               overwrite=True, overwrite_name=name)
@@ -999,13 +1129,16 @@ class ContentSearchView(QWidget):
     # ---------------- 整合包下载 ---------------- #
     def _start_modpack_flow(self, item: dict) -> None:
         if self._modpack_worker is not None and self._modpack_worker.isRunning():
-            QMessageBox.information(self, C.APP_FULL_NAME, "正在安装整合包，请等这次安装完成。")
+            QMessageBox.information(self, C.APP_FULL_NAME,
+                                    t("download.mp_busy_install"))
             return
         if self._modpack_list_worker is not None and self._modpack_list_worker.isRunning():
-            QMessageBox.information(self, C.APP_FULL_NAME, "正在获取整合包版本，请稍候。")
+            QMessageBox.information(self, C.APP_FULL_NAME,
+                                    t("download.mp_busy_versions"))
             return
         self._modpack_item = item
-        self._status.setText("正在获取「%s」的版本列表…" % item.get("title", ""))
+        self._status.setText(
+            t("download.mp_fetch_versions", title=item.get("title", "")))
         worker = ModpackVersionListWorker(
             str(item.get("project_id") or ""), self)
         worker.succeeded.connect(self._on_modpack_versions)
@@ -1016,14 +1149,14 @@ class ContentSearchView(QWidget):
     def _on_modpack_versions(self, versions: list[dict]) -> None:
         self._modpack_list_worker = None
         if not versions:
-            self._status.setText("这个整合包暂时没有可下载的版本。")
+            self._status.setText(t("download.mp_no_versions"))
             QMessageBox.information(
-                self, C.APP_FULL_NAME, "这个整合包暂时没有可下载的 .mrpack 版本。")
+                self, C.APP_FULL_NAME, t("download.mp_no_mrpack"))
             self._modpack_item = None
             return
         if self._modpack_item is None:
             return
-        self._status.setText("请选择整合包版本并命名。")
+        self._status.setText(t("download.mp_choose"))
         self._modpack_dialog.open_for(self._modpack_item, versions)
 
     def _on_modpack_versions_failed(self, reason: str) -> None:
@@ -1033,7 +1166,7 @@ class ContentSearchView(QWidget):
         self._modpack_item = None
 
     def _on_modpack_dialog_cancelled(self) -> None:
-        self._status.setText("已取消整合包安装。")
+        self._status.setText(t("download.mp_cancelled"))
         self._modpack_item = None
 
     def _on_modpack_dialog_confirmed(self, chosen: dict, alias: str) -> None:
@@ -1044,7 +1177,8 @@ class ContentSearchView(QWidget):
         chosen["modpack_name"] = str(self._modpack_item.get("title") or "")
         self._modpack_outcome = ""
         self._modpack_failed_reason = ""
-        self._status.setText("开始安装整合包到 %s…" % alias)
+        self._status.setText(
+            t("download.mp_starting", alias=alias))
         worker = ModpackInstallWorker(chosen, alias, self)
         worker.phaseChanged.connect(self._on_modpack_phase)
         worker.progress.connect(self._on_modpack_progress)
@@ -1053,8 +1187,10 @@ class ContentSearchView(QWidget):
         self._modpack_worker = worker
 
         dialog = TaskProgressDialog(
-            "%s 安装中" % str(chosen.get("modpack_name") or "整合包"),
-            PHASE_LABELS, self)
+            t("download.mp_install_title",
+              name=str(chosen.get("modpack_name")
+                        or t("download.cat_modpack"))),
+            modpack_phases(), self)
         self._task_dialog = dialog
         dialog.mark_phase_running(0)
         dialog.cancelRequested.connect(worker.requestInterruption)
@@ -1067,7 +1203,8 @@ class ContentSearchView(QWidget):
             QMessageBox.warning(
                 self, C.APP_FULL_NAME, self._modpack_failed_reason)
         elif self._modpack_outcome == "succeeded":
-            self._status.setText("整合包「%s」安装完成。" % alias)
+            self._status.setText(
+                t("download.mp_install_done", alias=alias))
             self.contentChanged.emit(alias)
         self._modpack_item = None
 
@@ -1124,6 +1261,20 @@ class ContentSearchView(QWidget):
             self._worker.requestInterruption()
             self._worker.wait(2000)
         self._worker = None
+
+    def retranslate(self) -> None:
+        """语言切换：刷新搜索框占位与搜索按钮；空闲无结果时恢复初始提示。
+
+        卡片 / 浮层 / 分页 / 整合包对话框各自的 retranslate 由 findChildren 自动调用；
+        运行中的动态状态文本会在下次事件回调时按新语言刷新。
+        """
+        self._input.setPlaceholderText(t(self._hint_key))
+        busy = not self._search_btn.isEnabled()
+        self._search_btn.setText(
+            t("download.searching_btn") if busy else t("download.search_btn"))
+        if (not busy and self._worker is None
+                and not self.findChildren(ContentCard)):
+            self._status.setText(t("download.status_initial"))
 
 
 def _tail_spring() -> QWidget:

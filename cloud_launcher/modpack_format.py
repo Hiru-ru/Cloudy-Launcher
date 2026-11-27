@@ -51,6 +51,7 @@ import zipfile
 from dataclasses import dataclass, field
 
 from . import constants as C
+from . import mirror_source
 from .download_engine import DownloadTask
 
 # 格式键。
@@ -248,13 +249,19 @@ def _modrinth_downloads(index: dict) -> list[DownloadTask]:
             continue
         rel_path = str(entry.get("path") or "")
         hashes = entry.get("hashes") or {}
+        # 候选顺序：官方主地址 → MCIM 镜像 → 清单内其余官方地址。
+        fallback: list[str] = []
+        mcim = mirror_source.to_mirror_url(downloads[0])
+        if mcim:
+            fallback.append(mcim)
+        fallback.extend(downloads[1:])
         tasks.append(DownloadTask(
             url=downloads[0],
             local_path=rel_path,  # 相对路径，核心安装前统一转实例内绝对路径
             size=int(entry.get("fileSize") or 0),
             sha1=str(hashes.get("sha1") or ""),
-            mirror_url=downloads[1] if len(downloads) > 1 else None,
-            extra_urls=downloads[2:],
+            mirror_url=fallback[0] if fallback else None,
+            extra_urls=fallback[1:],
             label=os.path.basename(rel_path),
         ))
     return tasks
@@ -285,6 +292,7 @@ def _plan_curseforge(path: str, should_cancel, on_phase) -> ModpackPlan:
             url=url,
             local_path=rel_path,
             size=size,
+            mirror_url=mirror_source.to_mirror_url(url),
             label=os.path.basename(rel_path),
         ))
 

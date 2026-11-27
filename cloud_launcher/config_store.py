@@ -47,6 +47,7 @@ import threading
 
 from . import constants as C
 from . import pet_features as PF
+from .i18n import LANG_SYSTEM, VALID_SETTINGS
 from .resources import data_dir
 
 
@@ -105,12 +106,25 @@ DEFAULT_CONFIG = {
     # ---- 小云 AI（独立程序经设置·AI 页导入）----
     # 导入的小云 AI 可执行文件绝对路径；空串表示尚未导入，未导入不可翻译。
     "ai_app_path": "",
+    # v1.4.7.0：AI 翻译后端选择（auto/cloud/offline）与离线显存阈值、自动切换提醒。
+    "ai_backend_mode": C.AI_BACKEND_AUTO,
+    "ai_offline_vram_threshold_mb": C.AI_OFFLINE_VRAM_THRESHOLD_MB,
+    "ai_backend_remind": C.AI_BACKEND_REMIND_DEFAULT,
+    # v1.1.4.0：本地模型分级路径（key=一/二/三级，value=导入的小云 AI exe 路径）。
+    # 旧的单文件 ai_app_path 保留向后兼容，新流程按等级读取本字典。
+    "ai_grade_paths": {},
+    # v1.4.10.0：用户在设置·AI 手动选定的离线等级；空串表示未手动选，按规则兜底。
+    "ai_selected_grade": "",
     # 上次桌宠窗口位置（关闭时回填，下次启动恢复）；None 由桌宠程序自行放右下角。
     "pet_window_x": None,
     "pet_window_y": None,
     # v1.4.4.0：桌宠功能开关（idle/hover/hunger/wolf/sleep），默认全开；
     # 仅在启动器「设置·桌宠」页配置，经 --features 透传，桌宠内部不提供开关。
     "pet_features": dict(PF.DEFAULT_FEATURES),
+    # ---- v1.6.2.0：全局语种（system=跟随系统，或 zh_CN/en_US/zh_TW）----
+    "language": LANG_SYSTEM,
+    # ---- v1.6.7.0：统一联网搜索总开关（控制翻译联网；AI 修复已移除）----
+    "web_search_enabled": C.WEB_SEARCH_ENABLED_DEFAULT,
 }
 
 
@@ -154,6 +168,12 @@ class ConfigStore:
             # 选中版本号类型校正：非字符串回退空串。
             if not isinstance(self._data.get("selected_version"), str):
                 self._data["selected_version"] = ""
+            # ---- v1.6.2.0：语种合法性校正，非法 / 缺失回退跟随系统 ----
+            if self._data.get("language") not in VALID_SETTINGS:
+                self._data["language"] = LANG_SYSTEM
+            # ---- v1.6.7.0：统一联网开关布尔校正，缺失 / 损坏回退默认 ----
+            if not isinstance(self._data.get("web_search_enabled"), bool):
+                self._data["web_search_enabled"] = DEFAULT_CONFIG["web_search_enabled"]
             # ---- v1.3.9.0 个性化字段合法性校正 ----
             if self._data.get("glass_mode") not in C.GLASS_MODE_KEYS:
                 self._data["glass_mode"] = C.GLASS_MODE_FROST
@@ -238,6 +258,45 @@ class ConfigStore:
                 self._data["pet_app_path"] = ""
             if not isinstance(self._data.get("ai_app_path"), str):
                 self._data["ai_app_path"] = ""
+            # v1.1.4.0：分级路径字典校正，只保留合法等级下的字符串路径。
+            from .translation import tconstants as TC
+            raw_grades = self._data.get("ai_grade_paths")
+            grade_paths = {}
+            if isinstance(raw_grades, dict):
+                for grade, path in raw_grades.items():
+                    if grade in TC.GRADE_KEYS and isinstance(path, str):
+                        grade_paths[grade] = path
+            # v1.4.11.3：启动对账自愈。历史导入失败可能留下「文件已落盘但配置未记录」
+            # 的等级（如真机一级被三级内容覆盖、配置未引用）。新版启动时扫描 ai 目录，
+            # 对配置缺失但文件确实存在的等级自动补全；只做加法，不删除任何已有配置。
+            try:
+                from . import ai_controller as _AIC
+                for _grade in TC.GRADE_KEYS:
+                    if not str(grade_paths.get(_grade, "") or "").strip():
+                        _candidate = _AIC.grade_ai_path(_grade)
+                        if os.path.isfile(_candidate):
+                            grade_paths[_grade] = _candidate
+            except (OSError, ImportError):
+                # 对账属增强逻辑，任何异常都不得影响配置正常加载。
+                pass
+            self._data["ai_grade_paths"] = grade_paths
+            # v1.4.10.0：手动选定的离线等级必须是合法等级，否则清空（由界面兜底）。
+            selected_grade = self._data.get("ai_selected_grade")
+            if selected_grade and selected_grade not in TC.GRADE_KEYS:
+                self._data["ai_selected_grade"] = ""
+            # ---- v1.4.7.0：AI 后端模式 / 显存阈值 / 提醒开关校正 ----
+            if self._data.get("ai_backend_mode") not in C.AI_BACKEND_KEYS:
+                self._data["ai_backend_mode"] = C.AI_BACKEND_AUTO
+            if not isinstance(self._data.get("ai_backend_remind"), bool):
+                self._data["ai_backend_remind"] = C.AI_BACKEND_REMIND_DEFAULT
+            try:
+                vram = int(self._data.get("ai_offline_vram_threshold_mb",
+                                          C.AI_OFFLINE_VRAM_THRESHOLD_MB))
+                self._data["ai_offline_vram_threshold_mb"] = max(
+                    C.AI_VRAM_MIN_MB, min(C.AI_VRAM_MAX_MB, vram))
+            except (TypeError, ValueError):
+                self._data["ai_offline_vram_threshold_mb"] = \
+                    C.AI_OFFLINE_VRAM_THRESHOLD_MB
             for key in ("pet_window_x", "pet_window_y"):
                 value = self._data.get(key)
                 if value is not None:
@@ -268,6 +327,16 @@ class ConfigStore:
             self._data.update(kwargs)
 
     # ---- 常用字段便捷访问 ----
+    @property
+    def config_path(self) -> str:
+        """配置文件（config.json）的绝对路径，供规则引擎原地改写。"""
+        return self._path
+
+    def as_dict(self) -> dict:
+        """返回配置的深拷贝（JSON 往返），供规则引擎只读分析，不影响内部数据。"""
+        with self._lock:
+            return json.loads(json.dumps(self._data, ensure_ascii=False))
+
     @property
     def player_name(self) -> str:
         return str(self.get("player_name", "Steve"))
@@ -493,6 +562,75 @@ class ConfigStore:
     def ai_app_path(self, value: str) -> None:
         self.set("ai_app_path", str(value or "").strip())
 
+    # ---- v1.1.4.0：本地模型分级路径 ----
+    @property
+    def ai_grade_paths(self) -> dict:
+        data = self.get("ai_grade_paths", {})
+        return dict(data) if isinstance(data, dict) else {}
+
+    def grade_path(self, grade: str) -> str:
+        """返回某等级已导入的 exe 路径；未导入返回空串。"""
+        return str(self.ai_grade_paths.get(grade, "") or "")
+
+    def set_grade_path(self, grade: str, path: str) -> None:
+        from .translation import tconstants as TC
+        if grade not in TC.GRADE_KEYS:
+            raise ValueError("非法的模型等级。")
+        grades = self.ai_grade_paths
+        grades[grade] = str(path or "").strip()
+        self.set("ai_grade_paths", grades)
+
+    # ---- v1.4.10.0：手动选定的离线等级 ----
+    @property
+    def selected_grade(self) -> str:
+        """用户手动选定的离线等级；空串表示未手动选择。"""
+        return str(self.get("ai_selected_grade", "") or "")
+
+    @selected_grade.setter
+    def selected_grade(self, grade: str) -> None:
+        from .translation import tconstants as TC
+        grade = str(grade or "").strip()
+        self.set("ai_selected_grade",
+                 grade if grade in TC.GRADE_KEYS else "")
+
+    # ---- v1.4.7.0：AI 后端选择 ----
+    @property
+    def ai_backend_mode(self) -> str:
+        value = self.get("ai_backend_mode", C.AI_BACKEND_AUTO)
+        return value if value in C.AI_BACKEND_KEYS else C.AI_BACKEND_AUTO
+
+    @ai_backend_mode.setter
+    def ai_backend_mode(self, value: str) -> None:
+        self.set("ai_backend_mode",
+                 value if value in C.AI_BACKEND_KEYS else C.AI_BACKEND_AUTO)
+
+    @property
+    def ai_offline_vram_threshold_mb(self) -> int:
+        try:
+            return max(C.AI_VRAM_MIN_MB,
+                       min(C.AI_VRAM_MAX_MB,
+                           int(self.get("ai_offline_vram_threshold_mb",
+                                        C.AI_OFFLINE_VRAM_THRESHOLD_MB))))
+        except (TypeError, ValueError):
+            return C.AI_OFFLINE_VRAM_THRESHOLD_MB
+
+    @ai_offline_vram_threshold_mb.setter
+    def ai_offline_vram_threshold_mb(self, value: int) -> None:
+        try:
+            mb = max(C.AI_VRAM_MIN_MB,
+                     min(C.AI_VRAM_MAX_MB, int(value)))
+        except (TypeError, ValueError):
+            mb = C.AI_OFFLINE_VRAM_THRESHOLD_MB
+        self.set("ai_offline_vram_threshold_mb", mb)
+
+    @property
+    def ai_backend_remind(self) -> bool:
+        return self._bool("ai_backend_remind", C.AI_BACKEND_REMIND_DEFAULT)
+
+    @ai_backend_remind.setter
+    def ai_backend_remind(self, value: bool) -> None:
+        self._set_bool("ai_backend_remind", value)
+
     @property
     def pet_window_x(self):
         return self.get("pet_window_x")
@@ -525,3 +663,25 @@ class ConfigStore:
             features[key] = bool(flag)
             self.pet_features = features
             self.save()
+
+    # ---- v1.6.2.0：全局语种 ----
+    @property
+    def language(self) -> str:
+        """用户保存的语种设置（可能是 system）。"""
+        value = self.get("language", LANG_SYSTEM)
+        return value if value in VALID_SETTINGS else LANG_SYSTEM
+
+    @language.setter
+    def language(self, value: str) -> None:
+        self.set("language",
+                 value if value in VALID_SETTINGS else LANG_SYSTEM)
+
+    # ---- v1.6.7.0：统一联网搜索总开关 ----
+    @property
+    def web_search_enabled(self) -> bool:
+        """联网搜索总开关：控制翻译的联网动作（AI 修复已移除）。"""
+        return self._bool("web_search_enabled", C.WEB_SEARCH_ENABLED_DEFAULT)
+
+    @web_search_enabled.setter
+    def web_search_enabled(self, value: bool) -> None:
+        self._set_bool("web_search_enabled", value)

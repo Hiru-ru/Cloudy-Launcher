@@ -73,6 +73,7 @@ from PySide6.QtWidgets import (
 
 from .. import constants as C
 from .. import game_dirs
+from ..i18n import t
 from ..resources import resource_path
 from ..version_meta import (
     load_cached_manifest,
@@ -99,17 +100,24 @@ _TAB_TOP_MARGIN = 12
 _TAB_BOTTOM_MARGIN = 10
 _ANIM_MS = 260
 
-# 顶部分类标签顺序（与参考图一致）。
-CATEGORY_TABS = ("原版游戏", "mod", "整合包", "光影包", "资源包", "数据包")
+# 顶部分类标签顺序（与参考图一致）；元素为 i18n 语言键，构建 / 重译时统一取 t()。
+CATEGORY_TABS = (
+    "download.cat_vanilla",
+    "download.cat_mod",
+    "download.cat_modpack",
+    "download.cat_shader",
+    "download.cat_resource",
+    "download.cat_data",
+)
 
-# 分组定义：(内部 key, 标题, 分组类型, 占位方块贴图(None=无), 是否默认展开)。
+# 分组定义：(内部 key, 标题语言键, 分组类型, 占位方块贴图(None=无), 是否默认展开)。
 # v1.3.1.7：移除与正式版 / 预览版首条重复的「最新版本」分组，只保留四个全量分组。
 # list 分组 = 点开展开全量列表（数据到达即后台分批预建，展开即时显示）。
 SECTIONS = (
-    ("release", "正式版", "list", "grass_block.png", False),
-    ("snapshot", "预览版", "list", "diamond_block.png", False),
-    ("ancient", "远古版", "list", "command_block.png", False),
-    ("april", "愚人节版", "list", "gold_block.png", False),
+    ("release", "download.section_release", "list", "grass_block.png", False),
+    ("snapshot", "download.section_snapshot", "list", "diamond_block.png", False),
+    ("ancient", "download.section_ancient", "list", "command_block.png", False),
+    ("april", "download.section_april", "list", "gold_block.png", False),
 )
 
 # 四个全量分组在 version_meta 返回字典里的键，顺序与 cards 一致。
@@ -188,7 +196,7 @@ class VersionRow(QFrame):
 
         row.addLayout(text_col, 1)
 
-        self._download_btn = QPushButton("下载")
+        self._download_btn = QPushButton(t("download.download"))
         self._download_btn.setObjectName("versionDownloadBtn")
         self._download_btn.setFixedSize(64, 26)
         self._download_btn.setCursor(Qt.PointingHandCursor)
@@ -215,10 +223,14 @@ class VersionRow(QFrame):
         btn = self._download_btn
         btn.setProperty("installed", False)
         btn.setEnabled(True)
-        btn.setText("下载")
+        btn.setText(t("download.download"))
         btn.style().unpolish(btn)
         btn.style().polish(btn)
         btn.update()
+
+    def retranslate(self) -> None:
+        """语言切换：刷新下载按钮文案（标题 / 副标题为版本号与日期，不翻译）。"""
+        self._download_btn.setText(t("download.download"))
 
 
 class VersionEntry(QFrame):
@@ -266,7 +278,7 @@ class VersionEntry(QFrame):
         self._time_label = time_label
         row.addWidget(time_label)
 
-        self._download_btn = QPushButton("下载")
+        self._download_btn = QPushButton(t("download.download"))
         self._download_btn.setObjectName("versionDownloadBtn")
         self._download_btn.setFixedSize(58, 24)
         self._download_btn.setCursor(Qt.PointingHandCursor)
@@ -294,10 +306,14 @@ class VersionEntry(QFrame):
         btn = self._download_btn
         btn.setProperty("installed", False)
         btn.setEnabled(True)
-        btn.setText("下载")
+        btn.setText(t("download.download"))
         btn.style().unpolish(btn)
         btn.style().polish(btn)
         btn.update()
+
+    def retranslate(self) -> None:
+        """语言切换：刷新下载按钮文案（版本号 / 日期不翻译）。"""
+        self._download_btn.setText(t("download.download"))
 
     def _ensure_effect(self) -> QGraphicsOpacityEffect:
         if self._opacity_effect is None:
@@ -422,18 +438,19 @@ class UpdateNoticePopup(QFrame):
         root.setContentsMargins(22, 18, 22, 18)
         root.setSpacing(10)
 
-        title = QLabel("发现新版本")
-        title.setProperty("updateNoticeTitle", True)
-        root.addWidget(title)
+        self._title = QLabel(t("download.update_title"))
+        self._title.setProperty("updateNoticeTitle", True)
+        root.addWidget(self._title)
 
-        intro = QLabel("检测到 Minecraft 版本更新，已加入最新版本。")
-        intro.setProperty("updateNoticeHint", True)
-        intro.setWordWrap(True)
-        root.addWidget(intro)
+        self._intro = QLabel(t("download.update_message"))
+        self._intro.setProperty("updateNoticeHint", True)
+        self._intro.setWordWrap(True)
+        root.addWidget(self._intro)
 
         body = QVBoxLayout()
         body.setContentsMargins(0, 2, 0, 0)
         body.setSpacing(8)
+        self._change_body = body
         for change in changes:
             body.addWidget(self._build_change_row(change))
         root.addLayout(body)
@@ -441,12 +458,12 @@ class UpdateNoticePopup(QFrame):
         buttons = QHBoxLayout()
         buttons.setContentsMargins(0, 4, 0, 0)
         buttons.addStretch(1)
-        ok = QPushButton("知道了")
-        ok.setObjectName("updateNoticeOk")
-        ok.setFixedHeight(34)
-        ok.setCursor(Qt.PointingHandCursor)
-        ok.clicked.connect(self.dismiss)
-        buttons.addWidget(ok)
+        self._ok = QPushButton(t("download.got_it"))
+        self._ok.setObjectName("updateNoticeOk")
+        self._ok.setFixedHeight(34)
+        self._ok.setCursor(Qt.PointingHandCursor)
+        self._ok.clicked.connect(self.dismiss)
+        buttons.addWidget(self._ok)
         root.addLayout(buttons)
 
         self.setFixedWidth(350)
@@ -476,7 +493,7 @@ class UpdateNoticePopup(QFrame):
             icon.setPixmap(pix)
         layout.addWidget(icon)
 
-        label = QLabel(str(change.get("label") or ""))
+        label = QLabel(t(str(change.get("label_key") or "")))
         label.setProperty("updateNoticeRowLabel", True)
         layout.addWidget(label)
         layout.addStretch(1)
@@ -562,6 +579,19 @@ class UpdateNoticePopup(QFrame):
         painter.strokePath(path, pen)
         painter.end()
 
+    def retranslate(self) -> None:
+        """语言切换：刷新标题 / 说明 / 按钮并重建变化项文案。"""
+        self._title.setText(t("download.update_title"))
+        self._intro.setText(t("download.update_message"))
+        self._ok.setText(t("download.got_it"))
+        while self._change_body.count():
+            old = self._change_body.takeAt(0)
+            w = old.widget()
+            if w is not None:
+                w.deleteLater()
+        for change in self._changes:
+            self._change_body.addWidget(self._build_change_row(change))
+
 
 class AccordionSection(QFrame):
     """单个可折叠分组：标题横条（标题 + 计数 + 箭头）+ 可展开内容面板。"""
@@ -586,6 +616,7 @@ class AccordionSection(QFrame):
         # 由内部布局按条目内容撑高，剩余垂直空间交给列表末尾弹簧，不被均分拉高。
         self.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Preferred)
         self._key = key
+        self._title_key = title
         self._kind = kind
         self._block_file = block_file
         self._expanded = expanded
@@ -617,7 +648,7 @@ class AccordionSection(QFrame):
             head_row.addWidget(header_icon)
         self._header_icon = header_icon
 
-        name_label = QLabel(title)
+        name_label = QLabel(t(title))
         name_label.setProperty("sectionTitle", True)
         self._name_label = name_label
         head_row.addWidget(name_label, 1)
@@ -700,7 +731,9 @@ class AccordionSection(QFrame):
         """横条右侧条目计数；0 条时不显示计数文本。"""
         if self._kind == "latest":
             return
-        self._count_label.setText(f"{count} 条" if count > 0 else "")
+        self._count_label.setText(
+            t("download.item_count", count=count) if count > 0 else ""
+        )
 
     def set_list_data(self, entries: list[dict]) -> None:
         """后台数据到达后暂存全量条目；立即后台分批预建，展开时直接动画不卡。"""
@@ -948,6 +981,11 @@ class AccordionSection(QFrame):
         paint_frosted_panel(painter, self, _SECTION_RADIUS, top, mid, bottom, border)
         painter.end()
 
+    def retranslate(self) -> None:
+        """语言切换：刷新分组标题与条目计数（子条目按钮由各自 retranslate 处理）。"""
+        self._name_label.setText(t(self._title_key))
+        self.set_count(len(self._pending_entries))
+
 
 class DownloadPage(QWidget):
     """下载页：分类标签栏 + 可滚动分组列表；后台拉取最新两行与四个全量分组回填。"""
@@ -1036,11 +1074,11 @@ class DownloadPage(QWidget):
         # 其余 5 个分类：内容搜索视图（搜索框 + 搜索按钮 + 带图结果），顺序与 tabs 对齐。
         self._search_views: dict[str, ContentSearchView] = {}
         for kind, hint in (
-            ("mod", "搜索 mod（模组）…"),
-            ("modpack", "搜索整合包…"),
-            ("shader", "搜索光影包…"),
-            ("resourcepack", "搜索资源包…"),
-            ("datapack", "搜索数据包…"),
+            ("mod", "download.search_mod"),
+            ("modpack", "download.search_modpack"),
+            ("shader", "download.search_shader"),
+            ("resourcepack", "download.search_resource"),
+            ("datapack", "download.search_data"),
         ):
             view = ContentSearchView(kind, hint, self)
             view.contentChanged.connect(self.contentInstalled)
@@ -1124,7 +1162,7 @@ class DownloadPage(QWidget):
         new_release = str((new_manifest.get("latest_release") or {}).get("id") or "")
         if new_release and new_release != cur_release:
             changes.append({
-                "label": "最新正式版",
+                "label_key": "download.latest_release",
                 "block_file": "grass_block.png",
                 "old": cur_release,
                 "new": new_release,
@@ -1135,7 +1173,7 @@ class DownloadPage(QWidget):
         new_snapshot = str((new_manifest.get("latest_snapshot") or {}).get("id") or "")
         if new_snapshot and new_snapshot != cur_snapshot:
             changes.append({
-                "label": "最新预览版",
+                "label_key": "download.latest_snapshot",
                 "block_file": "diamond_block.png",
                 "old": cur_snapshot,
                 "new": new_snapshot,
@@ -1202,7 +1240,11 @@ class DownloadPage(QWidget):
 
         raw_alias = str(alias or "").strip()
         if not raw_alias:
-            QMessageBox.warning(self, C.ALIAS_EMPTY_TITLE, C.ALIAS_EMPTY_MESSAGE)
+            QMessageBox.warning(
+                self,
+                t("download.alias_empty_title"),
+                t("download.alias_empty_message"),
+            )
             self._detail_view.focus_alias_input()
             return
 
@@ -1210,8 +1252,8 @@ class DownloadPage(QWidget):
             safe_name = game_dirs.sanitize_version_id(raw_alias)
             QMessageBox.warning(
                 self,
-                C.ALIAS_DUPLICATE_TITLE,
-                C.ALIAS_DUPLICATE_MESSAGE.format(alias=safe_name),
+                t("download.alias_duplicate_title"),
+                t("download.alias_duplicate_message", alias=safe_name),
             )
             self._detail_view.focus_alias_input()
             return
@@ -1297,7 +1339,7 @@ class DownloadPage(QWidget):
                                side_margins.right(), _TAB_BOTTOM_MARGIN)
         self._tabs: list[QPushButton] = []
         for name in CATEGORY_TABS:
-            btn = QPushButton(name)
+            btn = QPushButton(t(name))
             btn.setProperty("categoryTab", True)
             btn.setFixedHeight(_TAB_HEIGHT)
             btn.setCursor(Qt.PointingHandCursor)
@@ -1328,3 +1370,8 @@ class DownloadPage(QWidget):
             return None
         kinds = ("mod", "modpack", "shader", "resourcepack", "datapack")
         return self._search_views.get(kinds[index - 1])
+
+    def retranslate(self) -> None:
+        """语言切换：刷新顶部分类标签（各子页面 / 分组 / 条目由各自 retranslate 处理）。"""
+        for key, btn in zip(CATEGORY_TABS, self._tabs):
+            btn.setText(t(key))

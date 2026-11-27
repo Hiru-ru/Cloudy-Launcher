@@ -45,6 +45,7 @@ from PySide6.QtWidgets import (
 )
 
 from .. import constants as C
+from ..i18n import t
 from .card_widget import Card
 from .frosted_backdrop import capture_live_backdrop
 
@@ -189,19 +190,27 @@ class TaskProgressDialog(QDialog):
         stats = QVBoxLayout()
         stats.setSpacing(6)
 
-        self._percent_value = self._add_stat(stats, "总进度", "0%")
+        self._percent_caption = self._add_caption(stats, "download.panel_total")
+        self._percent_value = self._add_stat(stats, "0%")
         self._percent_value.setStyleSheet(
             "font-size:24px;font-weight:700;color:%s;" % C.COLOR_TEXT)
-        self._speed_value = self._add_stat(stats, "下载速度", "0 B/s")
-        self._remain_value = self._add_stat(stats, "剩余文件", "0")
+        self._speed_caption = self._add_caption(stats, "download.panel_speed")
+        self._speed_value = self._add_stat(stats, "0 B/s")
+        self._remain_caption = self._add_caption(stats, "download.panel_remaining")
+        self._remain_value = self._add_stat(stats, "0")
         stats.addStretch(1)
         return stats
 
     @staticmethod
-    def _add_stat(layout: QVBoxLayout, caption: str, value: str) -> QLabel:
-        cap = QLabel(caption)
+    def _add_caption(layout: QVBoxLayout, key: str) -> QLabel:
+        cap = QLabel(t(key))
         cap.setProperty("hintLabel", True)
+        cap.setProperty("langKey", key)
         layout.addWidget(cap)
+        return cap
+
+    @staticmethod
+    def _add_stat(layout: QVBoxLayout, value: str) -> QLabel:
         val = QLabel(value)
         val.setStyleSheet("font-size:15px;font-weight:600;color:%s;" % C.COLOR_TEXT)
         layout.addWidget(val)
@@ -264,6 +273,14 @@ class TaskProgressDialog(QDialog):
     # ------------------------------------------------------------------ #
     def set_title(self, title: str) -> None:
         self.card.set_title(str(title))
+
+    def retranslate(self) -> None:
+        """语言切换：刷新三项统计标题（阶段标题为调用方传入的已译文本，模态期不切换）。"""
+        for cap in (self._percent_caption, self._speed_caption,
+                    self._remain_caption):
+            key = cap.property("langKey")
+            if key:
+                cap.setText(t(key))
 
     def set_phase_state(self, index: int, state: str) -> None:
         """把某阶段标记为 done/running/pending，并刷新图标颜色与符号。"""

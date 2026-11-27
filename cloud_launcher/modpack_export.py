@@ -52,7 +52,24 @@ from dataclasses import dataclass, field
 from . import constants as C
 from . import game_dirs
 from . import modpack_format as mpf
+from . import mirror_source
 from .modpack_install import ModpackError
+
+
+class ExportError(ModpackError):
+    """导出链路异常：``str(exc)`` 即稳定错误码，由界面层映射为当前语种文案。
+
+    继承 :class:`ModpackError` 以便既有 ``except ModpackError`` 捕获不失效；消息不再
+    直接面向用户，避免英文模式弹出中文。
+    """
+
+    def __init__(self, code: str) -> None:
+        super().__init__(code)
+        self.code = code
+
+    def __str__(self) -> str:
+        return self.code
+
 
 # --------------------------------------------------------------------------- #
 # 阶段与常量
@@ -162,7 +179,7 @@ def _collect_files(alias: str) -> list[ExportFile]:
     """扫描实例目录，返回纳入打包的文件列表（按相对路径升序）。"""
     inst_dir = game_dirs.version_dir(alias)
     if not os.path.isdir(inst_dir):
-        raise ModpackError("实例目录不存在：%s" % alias)
+        raise ExportError("instance_dir_missing")
 
     files: list[ExportFile] = []
     for root, dirs, names in os.walk(inst_dir):
@@ -196,14 +213,11 @@ def _sha1_file(path: str) -> str:
 # --------------------------------------------------------------------------- #
 # Modrinth 在线反查
 # --------------------------------------------------------------------------- #
-def _mr_request(url: str) -> urllib.request.Request:
-    return urllib.request.Request(
-        url,
-        headers={
-            "User-Agent": f"{C.APP_UA_NAME}/{C.APP_VERSION} (Windows; urllib)",
-            "Accept": "application/json",
-        },
-    )
+def _mr_headers() -> dict:
+    return {
+        "User-Agent": f"{C.APP_UA_NAME}/{C.APP_VERSION} (Windows; urllib)",
+        "Accept": "application/json",
+    }
 
 
 def _resolve_modrinth(sha1: str) -> dict | None:
@@ -212,12 +226,11 @@ def _resolve_modrinth(sha1: str) -> dict | None:
         return None
     url = MODRINTH_VERSION_FILE_API.format(sha1=sha1)
     try:
-        with urllib.request.urlopen(_mr_request(url), timeout=MR_HTTP_TIMEOUT) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-    except urllib.error.HTTPError as exc:
-        # 404 = 该文件未被 Modrinth 收录；其余状态码按兜底处理。
-        if exc.code != 404:
-            return None
+        # 官方连不上时 fetch_json 自动切 MCIM 镜像。
+        data = mirror_source.fetch_json(
+            url, _mr_headers(), MR_HTTP_TIMEOUT)
+    except urllib.error.HTTPError:
+        # 404 = 该文件未被 Modrinth 收录；其余 HTTP 状态同样按兜底处理。
         return None
     except (urllib.error.URLError, TimeoutError, OSError, ValueError):
         return None
@@ -328,7 +341,7 @@ def export_instance(alias: str, fmt: str, output_path: str,
     remaining)`` 进度回调。取消时抛 :class:`InterruptedError`，由 Worker 静默处理。
     """
     if fmt not in EXPORT_FORMAT_LABELS:
-        raise ModpackError("暂不支持这个打包格式")
+        raise ExportError("unsupported_format")
 
     def cancel_check() -> bool:
         return callable(should_cancel) and should_cancel()
@@ -348,7 +361,7 @@ def export_instance(alias: str, fmt: str, output_path: str,
 
     files = _collect_files(alias)
     if not files:
-        raise ModpackError("实例内没有可打包的游戏内容（mods / config 等为空）")
+        raise ExportError("empty_instance")
 
     notes: list[str] = []
     fallback_mods: list[str] = []
@@ -387,9 +400,8 @@ def export_instance(alias: str, fmt: str, output_path: str,
             if callable(on_progress):
                 on_progress(100.0 * index / max(total, 1), 0, 0, 0.0, total - index)
         if fallback_mods:
-            notes.append("有 %d 个模组未在 Modrinth 收录，已随覆盖文件带出：%s"
-                         % (len(fallback_mods), "、".join(fallback_mods[:5])
-                            + (" 等" if len(fallback_mods) > 5 else "")))
+            # 仅记录稳定备注码，文件名经 ExportResult.fallback_mods 交界面层翻译。
+            notes.append("note_fallback_mods")
         index_json = _build_mr_index(alias, mc, loader, loader_version, mr_files)
         manifest_entries.append((mpf.MODRINTH_MANIFEST, _json_bytes(index_json)))
 
@@ -410,8 +422,7 @@ def export_instance(alias: str, fmt: str, output_path: str,
         manifest_entries.append((
             mpf.CURSEFORGE_MANIFEST,
             _json_bytes(_build_cf_manifest(alias, mc, loader, loader_version))))
-        notes.append("本地无法回溯 CurseForge 模组 ID，模组已随 overrides 带出，"
-                     "清单未包含独立下载条目。")
+        notes.append("note_curseforge_overrides")
 
     elif fmt == mpf.FORMAT_MCBBS:
         prefix = "overrides/"
@@ -420,7 +431,7 @@ def export_instance(alias: str, fmt: str, output_path: str,
         manifest_entries.append((
             mpf.MCBBS_MANIFEST,
             _json_bytes(_build_mcbbs_meta(alias, mc, loader, loader_version))))
-        notes.append("本地无法回溯 MCBBS 模组 ID，模组已随 overrides 带出。")
+        notes.append("note_mcbbs_overrides")
 
     else:  # offline
         for f in files:
@@ -432,7 +443,7 @@ def export_instance(alias: str, fmt: str, output_path: str,
     try:
         os.makedirs(out_dir, exist_ok=True)
     except OSError as exc:
-        raise ModpackError("无法创建输出目录：%s" % exc) from exc
+        raise ExportError("output_dir_create_failed") from exc
 
     total_bytes = sum(f.size for f in files)
     done_bytes = 0
@@ -454,7 +465,7 @@ def export_instance(alias: str, fmt: str, output_path: str,
                     on_progress(pct, done_bytes, total_bytes, 0.0,
                                 len(entries) - written)
     except OSError as exc:
-        raise ModpackError("写入压缩包失败：%s" % exc) from exc
+        raise ExportError("zip_write_failed") from exc
 
     size_bytes = 0
     try:

@@ -46,11 +46,21 @@ from PySide6.QtWidgets import (
 
 from .. import pet_controller as pc
 from .. import pet_features as PF
+from ..i18n import t
 from .card_widget import Card
 from .toggle_switch import ToggleSwitch
 from .skin_fetch_worker import SkinFetchWorker
 
 CUSTOM_SKIN_DIR = "custom_skins"
+
+# 桌宠功能 key -> i18n 展示名 key
+_FEATURE_LABEL_KEYS = {
+    PF.IDLE: "settings.pet_feature_idle",
+    PF.HOVER: "settings.pet_feature_hover",
+    PF.HUNGER: "settings.pet_feature_hunger",
+    PF.WOLF: "settings.pet_feature_wolf",
+    PF.SLEEP: "settings.pet_feature_sleep",
+}
 
 
 class PetSettingsPage(QWidget):
@@ -99,7 +109,8 @@ class PetSettingsPage(QWidget):
     # 卡片 1：桌宠程序导入
     # ------------------------------------------------------------------
     def _build_app_section(self) -> None:
-        card = Card("桌宠程序")
+        card = Card(t("settings.pet_app_title"))
+        self._app_card = card
         self._app_status = QLabel()
         self._app_status.setProperty("hintLabel", True)
         self._app_status.setWordWrap(True)
@@ -109,11 +120,11 @@ class PetSettingsPage(QWidget):
         layout = QHBoxLayout(row)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(8)
-        self._import_btn = QPushButton("导入桌宠")
+        self._import_btn = QPushButton(t("settings.pet_import"))
         self._import_btn.setProperty("ghostAction", True)
         self._import_btn.setCursor(Qt.PointingHandCursor)
         self._import_btn.clicked.connect(self._on_choose_app)
-        self._remove_btn = QPushButton("移除")
+        self._remove_btn = QPushButton(t("settings.pet_remove"))
         self._remove_btn.setProperty("ghostAction", True)
         self._remove_btn.setCursor(Qt.PointingHandCursor)
         self._remove_btn.clicked.connect(self._on_remove_app)
@@ -125,7 +136,7 @@ class PetSettingsPage(QWidget):
 
     def _on_choose_app(self) -> None:
         src, _ = QFileDialog.getOpenFileName(
-            self, "选择桌宠程序", "", "桌宠程序 (*.exe *.zip)"
+            self, t("settings.pet_dialog_app"), "", t("settings.pet_app_filter")
         )
         if not src:
             return
@@ -136,7 +147,9 @@ class PetSettingsPage(QWidget):
         try:
             path = pc.import_pet_app(src)
         except (OSError, ValueError, shutil.Error) as exc:
-            QMessageBox.warning(self, "Cloudy Launcher", f"桌宠导入失败：{exc}")
+            QMessageBox.warning(
+                self, "Cloudy Launcher",
+                t("settings.pet_import_failed", err=exc))
             return False
         self._config.pet_app_path = path
         self._config.save()
@@ -154,8 +167,9 @@ class PetSettingsPage(QWidget):
         try:
             pc.remove_pet_app()
         except OSError as exc:
-            QMessageBox.warning(self, "Cloudy Launcher",
-                                f"桌宠仍被占用，移除失败：{exc}")
+            QMessageBox.warning(
+                self, "Cloudy Launcher",
+                t("settings.pet_remove_busy", err=exc))
             return
         self._config.pet_app_path = ""
         self._config.save()
@@ -165,7 +179,8 @@ class PetSettingsPage(QWidget):
     # 卡片 2：皮肤口径
     # ------------------------------------------------------------------
     def _build_skin_section(self) -> None:
-        card = Card("桌宠皮肤")
+        card = Card(t("settings.pet_skin_title"))
+        self._skin_card = card
         self._skin_status = QLabel()
         self._skin_status.setProperty("hintLabel", True)
         self._skin_status.setWordWrap(True)
@@ -175,11 +190,11 @@ class PetSettingsPage(QWidget):
         layout = QHBoxLayout(row)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(8)
-        self._skin_import_btn = QPushButton("导入皮肤")
+        self._skin_import_btn = QPushButton(t("settings.pet_import_skin"))
         self._skin_import_btn.setProperty("ghostAction", True)
         self._skin_import_btn.setCursor(Qt.PointingHandCursor)
         self._skin_import_btn.clicked.connect(self._on_choose_skin)
-        self._skin_remove_btn = QPushButton("移除皮肤")
+        self._skin_remove_btn = QPushButton(t("settings.pet_remove_skin"))
         self._skin_remove_btn.setProperty("ghostAction", True)
         self._skin_remove_btn.setCursor(Qt.PointingHandCursor)
         self._skin_remove_btn.clicked.connect(self._on_remove_skin)
@@ -200,7 +215,7 @@ class PetSettingsPage(QWidget):
 
     def _on_choose_skin(self) -> None:
         src, _ = QFileDialog.getOpenFileName(
-            self, "选择皮肤图片", "", "皮肤图片 (*.png *.jpg *.jpeg)"
+            self, t("settings.pet_dialog_skin"), "", t("settings.pet_skin_filter")
         )
         if not src:
             return
@@ -212,7 +227,9 @@ class PetSettingsPage(QWidget):
             dst = os.path.join(self._custom_skin_dir(), os.path.basename(src))
             shutil.copyfile(src, dst)
         except OSError as exc:
-            QMessageBox.warning(self, "Cloudy Launcher", f"皮肤导入失败：{exc}")
+            QMessageBox.warning(
+                self, "Cloudy Launcher",
+                t("settings.pet_skin_import_failed", err=exc))
             return False
         self._config.custom_skin = dst
         self._config.save()
@@ -228,15 +245,16 @@ class PetSettingsPage(QWidget):
     # 卡片 3：功能开关（一键全开/全关 + 独立滑块；仅在启动器配置，不进桌宠）
     # ------------------------------------------------------------------
     def _build_features_section(self) -> None:
-        card = Card("功能开关")
+        card = Card(t("settings.pet_features_title"))
+        self._features_card = card
 
         # 一键全开 / 全关。
         head = QWidget()
         hlayout = QHBoxLayout(head)
         hlayout.setContentsMargins(0, 0, 0, 0)
         hlayout.setSpacing(8)
-        self._all_on_btn = QPushButton("全部开启")
-        self._all_off_btn = QPushButton("全部关闭")
+        self._all_on_btn = QPushButton(t("settings.pet_all_on"))
+        self._all_off_btn = QPushButton(t("settings.pet_all_off"))
         for btn in (self._all_on_btn, self._all_off_btn):
             btn.setProperty("ghostAction", True)
             btn.setCursor(Qt.PointingHandCursor)
@@ -249,12 +267,13 @@ class PetSettingsPage(QWidget):
 
         # 5 个独立滑块。
         self._feature_switches = {}
+        self._feature_name_labels = {}
         features = self._config.pet_features
-        for key, label in PF.FEATURE_ITEMS:
+        for key, _label in PF.FEATURE_ITEMS:
             frow = QWidget()
             flayout = QHBoxLayout(frow)
             flayout.setContentsMargins(0, 0, 0, 0)
-            name = QLabel(label)
+            name = QLabel(t(_FEATURE_LABEL_KEYS[key]))
             switch = ToggleSwitch(features.get(key, True))
             switch.toggled.connect(
                 lambda checked, k=key: self._on_feature_toggle(k, checked))
@@ -263,6 +282,7 @@ class PetSettingsPage(QWidget):
             flayout.addWidget(switch)
             card.add_widget(frow)
             self._feature_switches[key] = switch
+            self._feature_name_labels[key] = name
         self._list_layout.addWidget(card)
 
     def _on_feature_toggle(self, key: str, checked: bool) -> None:
@@ -282,8 +302,9 @@ class PetSettingsPage(QWidget):
     # 卡片 4：启停
     # ------------------------------------------------------------------
     def _build_toggle_section(self) -> None:
-        card = Card("启用桌宠")
-        self._toggle_btn = QPushButton("启动桌宠")
+        card = Card(t("settings.pet_toggle_title"))
+        self._toggle_card = card
+        self._toggle_btn = QPushButton(t("settings.pet_start"))
         self._toggle_btn.setProperty("primaryButton", True)
         self._toggle_btn.setCursor(Qt.PointingHandCursor)
         self._toggle_btn.clicked.connect(self._on_toggle)
@@ -304,7 +325,8 @@ class PetSettingsPage(QWidget):
         """启动桌宠；正版先异步下载皮肤，离线直接解析本地皮肤。"""
         app_path = self._config.pet_app_path
         if not app_path or not os.path.isfile(app_path):
-            QMessageBox.information(self, "Cloudy Launcher", "请先导入桌宠程序。")
+            QMessageBox.information(
+                self, "Cloudy Launcher", t("settings.pet_need_app"))
             return
         session = getattr(self._host, "session", None)
         if session is not None and session.is_microsoft:
@@ -330,14 +352,17 @@ class PetSettingsPage(QWidget):
         try:
             skin = pc.save_official_skin(image)
         except OSError as exc:
-            QMessageBox.warning(self, "Cloudy Launcher", f"正版皮肤缓存失败：{exc}")
+            QMessageBox.warning(
+                self, "Cloudy Launcher",
+                t("settings.pet_official_cache_failed", err=exc))
             return
         self._do_launch(self._app_path_pending, skin, slim)
 
     def _on_official_failed(self, message: str) -> None:
         # 下载失败不阻断：回退内置皮肤启动，并提示原因。
-        QMessageBox.information(self, "Cloudy Launcher",
-                                f"{message}\n已使用内置皮肤启动桌宠。")
+        QMessageBox.information(
+            self, "Cloudy Launcher",
+            t("settings.pet_official_failed_fallback", message=message))
         skin, slim = pc.offline_skin_path(self._config)
         self._do_launch(self._app_path_pending, skin, slim)
 
@@ -354,7 +379,9 @@ class PetSettingsPage(QWidget):
                 self._config.pet_features,
             )
         except OSError as exc:
-            QMessageBox.warning(self, "Cloudy Launcher", f"桌宠启动失败：{exc}")
+            QMessageBox.warning(
+                self, "Cloudy Launcher",
+                t("settings.pet_launch_failed", err=exc))
             return
         self.refresh()
 
@@ -383,34 +410,56 @@ class PetSettingsPage(QWidget):
     def refresh(self) -> None:
         app_path = self._config.pet_app_path
         if app_path and os.path.isfile(app_path):
-            self._app_status.setText("已导入：" + os.path.basename(app_path))
+            self._app_status.setText(
+                t("settings.pet_app_imported", name=os.path.basename(app_path)))
             self._remove_btn.setEnabled(True)
         else:
-            self._app_status.setText("尚未导入桌宠程序，请先导入后再启用。")
+            self._app_status.setText(t("settings.pet_app_missing"))
             self._remove_btn.setEnabled(False)
 
         session = getattr(self._host, "session", None)
         is_official = session is not None and session.is_microsoft
         if is_official:
-            self._skin_status.setText("正版账号使用正版皮肤，不可导入皮肤。")
+            self._skin_status.setText(t("settings.pet_official_skin_locked"))
             self._skin_import_btn.setEnabled(False)
             self._skin_remove_btn.setEnabled(False)
         else:
             custom = self._config.custom_skin
             if custom and os.path.isfile(custom):
-                self._skin_status.setText("自定义皮肤：" + os.path.basename(custom))
+                self._skin_status.setText(
+                    t("settings.pet_custom_skin", name=os.path.basename(custom)))
                 self._skin_remove_btn.setEnabled(True)
             else:
-                self._skin_status.setText("使用内置皮肤，可导入本地皮肤图片。")
+                self._skin_status.setText(t("settings.pet_builtin_skin"))
                 self._skin_remove_btn.setEnabled(False)
             self._skin_import_btn.setEnabled(True)
 
         if self.is_running:
-            self._toggle_btn.setText("关闭桌宠")
+            self._toggle_btn.setText(t("settings.pet_stop"))
             self._toggle_btn.setEnabled(True)
         else:
-            self._toggle_btn.setText("启动桌宠")
+            self._toggle_btn.setText(t("settings.pet_start"))
             self._toggle_btn.setEnabled(bool(app_path and os.path.isfile(app_path)))
+
+    def retranslate(self) -> None:
+        """语言切换时重建全部卡片标题、按钮与状态文案。"""
+        self._app_card.set_title(t("settings.pet_app_title"))
+        self._skin_card.set_title(t("settings.pet_skin_title"))
+        self._features_card.set_title(t("settings.pet_features_title"))
+        self._toggle_card.set_title(t("settings.pet_toggle_title"))
+
+        self._import_btn.setText(t("settings.pet_import"))
+        self._remove_btn.setText(t("settings.pet_remove"))
+        self._skin_import_btn.setText(t("settings.pet_import_skin"))
+        self._skin_remove_btn.setText(t("settings.pet_remove_skin"))
+        self._all_on_btn.setText(t("settings.pet_all_on"))
+        self._all_off_btn.setText(t("settings.pet_all_off"))
+
+        for key, name_label in self._feature_name_labels.items():
+            name_label.setText(t(_FEATURE_LABEL_KEYS[key]))
+
+        # 状态标签与启停按钮（含动态文案）
+        self.refresh()
 
     def shutdown(self) -> None:
         """启动器退出：停止本次桌宠进程（整树）并等待皮肤线程收尾。"""

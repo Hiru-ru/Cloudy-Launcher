@@ -47,22 +47,54 @@ from .. import constants as C
 from .. import game_dirs
 from .. import modpack_export as mpe
 from .. import modpack_format as mpf
+from ..i18n import t
 from .card_widget import Card
 from .export_worker import ExportPackWorker
 from .launch_settings_page import _GlassComboBox
 from .spring_button import SpringPushButton
 from .task_progress_dialog import TaskProgressDialog
 
-# 各格式在选择后展示的简短说明。
-_FORMAT_HINTS = {
-    mpf.FORMAT_OFFLINE: "把模组、配置、资源包、光影等完整打成压缩包，不联网，可在任意启动器解压使用。",
-    mpf.FORMAT_MODRINTH: "生成标准 .mrpack；联网按文件哈希匹配 Modrinth 模组，未收录的随覆盖文件带出。",
-    mpf.FORMAT_MULTIMC: "生成 MultiMC / Prism 实例压缩包，内含实例清单与游戏文件，可直接导入。",
-    mpf.FORMAT_CURSEFORGE: "生成 CurseForge 风格压缩包；本地无法回溯模组平台 ID，模组随 overrides 打包带出。",
-    mpf.FORMAT_MCBBS: "生成 MCBBS 风格压缩包；本地无法回溯模组 ID，模组随 overrides 打包带出。",
+# 各格式 → 下拉标签 / 选中后说明的 i18n key（逻辑层不依赖 i18n，文案在界面层翻译）。
+_FORMAT_LABEL_KEYS = {
+    mpf.FORMAT_OFFLINE: "package.fmt_offline",
+    mpf.FORMAT_MODRINTH: "package.fmt_modrinth",
+    mpf.FORMAT_MULTIMC: "package.fmt_multimc",
+    mpf.FORMAT_CURSEFORGE: "package.fmt_curseforge",
+    mpf.FORMAT_MCBBS: "package.fmt_mcbbs",
+}
+_FORMAT_HINT_KEYS = {
+    mpf.FORMAT_OFFLINE: "package.hint_offline",
+    mpf.FORMAT_MODRINTH: "package.hint_modrinth",
+    mpf.FORMAT_MULTIMC: "package.hint_multimc",
+    mpf.FORMAT_CURSEFORGE: "package.hint_curseforge",
+    mpf.FORMAT_MCBBS: "package.hint_mcbbs",
 }
 
-_GENERAL_HINT = "存档（saves）、日志与运行缓存不会打包；导出过程不会修改本地实例。"
+# 导出阶段码 → 进度对话框阶段标签的 i18n key。
+_PHASE_LABEL_KEYS = {
+    mpe.PHASE_SCAN: "package.phase_scan",
+    mpe.PHASE_RESOLVE: "package.phase_resolve",
+    mpe.PHASE_PACK: "package.phase_pack",
+}
+
+# 原版加载器需要翻译；其余加载器为固定品牌名，直接用逻辑层标签。
+_LOADER_TRANSLATE_KEYS = {C.LOADER_VANILLA: "package.loader_vanilla"}
+
+# 导出失败错误码 → 弹窗文案的 i18n key。
+_EXPORT_ERROR_KEYS = {
+    "instance_dir_missing": "package.err_instance_dir_missing",
+    "unsupported_format": "package.err_unsupported_format",
+    "empty_instance": "package.err_empty_instance",
+    "output_dir_create_failed": "package.err_output_dir_create_failed",
+    "zip_write_failed": "package.err_zip_write_failed",
+    "unexpected": "package.err_unexpected",
+}
+
+# 成功备注码 → 文案 i18n key（fallback 备注需文件名，单独处理）。
+_NOTE_KEYS = {
+    "note_curseforge_overrides": "package.note_curseforge_overrides",
+    "note_mcbbs_overrides": "package.note_mcbbs_overrides",
+}
 
 
 def _default_dir() -> str:
@@ -120,8 +152,10 @@ class PackagePage(QWidget):
     # 卡片构建
     # ------------------------------------------------------------------ #
     def _build_version_card(self) -> None:
-        card = Card("选择版本")
-        caption = QLabel("要导出的已安装版本")
+        card = Card(t("package.title_version"))
+        self._version_card = card
+        caption = QLabel(t("package.version_caption"))
+        self._version_caption = caption
         caption.setProperty("fieldLabel", True)
         card.add_widget(caption)
 
@@ -136,15 +170,17 @@ class PackagePage(QWidget):
         self._list_layout.addWidget(card)
 
     def _build_format_card(self) -> None:
-        card = Card("打包的格式")
-        caption = QLabel("导出为哪种整合包格式")
+        card = Card(t("package.title_format"))
+        self._format_card = card
+        caption = QLabel(t("package.format_caption"))
+        self._format_caption = caption
         caption.setProperty("fieldLabel", True)
         card.add_widget(caption)
 
         self._format_combo = _GlassComboBox()
         self._format_combo.setProperty("versionPicker", True)
-        for fmt, label in mpe.EXPORT_FORMAT_LABELS.items():
-            self._format_combo.addItem(label, fmt)
+        for fmt in mpe.EXPORT_FORMAT_LABELS:
+            self._format_combo.addItem(t(_FORMAT_LABEL_KEYS[fmt]), fmt)
         self._format_combo.currentIndexChanged.connect(self._on_format_changed)
         card.add_widget(self._format_combo)
 
@@ -155,10 +191,11 @@ class PackagePage(QWidget):
         self._list_layout.addWidget(card)
 
     def _build_action_card(self) -> None:
-        card = Card("开始打包")
+        card = Card(t("package.title_action"))
+        self._action_card = card
         row = QHBoxLayout()
         row.setSpacing(12)
-        self._export_btn = SpringPushButton("开始打包")
+        self._export_btn = SpringPushButton(t("package.export_btn"))
         self._export_btn.setProperty("primaryButton", True)
         self._export_btn.setFixedHeight(44)
         self._export_btn.setMinimumWidth(160)
@@ -168,10 +205,10 @@ class PackagePage(QWidget):
         row.addStretch(1)
         card.add_layout(row)
 
-        general = QLabel(_GENERAL_HINT)
-        general.setProperty("sectionHint", True)
-        general.setWordWrap(True)
-        card.add_widget(general)
+        self._general_hint = QLabel(t("package.general_hint"))
+        self._general_hint.setProperty("sectionHint", True)
+        self._general_hint.setWordWrap(True)
+        card.add_widget(self._general_hint)
         self._list_layout.addWidget(card)
 
     # ------------------------------------------------------------------ #
@@ -185,16 +222,25 @@ class PackagePage(QWidget):
         for entry in self._entries:
             alias = entry["alias"]
             mc = entry.get("mc_version") or ""
-            loader_label = C.LOADER_LABELS.get(entry.get("loader") or "", "")
-            text = alias if not mc else f"{alias}（{mc} · {loader_label}）"
+            loader_code = entry.get("loader") or ""
+            loader_key = _LOADER_TRANSLATE_KEYS.get(loader_code)
+            loader_text = (
+                t(loader_key) if loader_key
+                else C.LOADER_LABELS.get(loader_code, ""))
+            if mc:
+                text = t("package.version_entry",
+                         alias=alias, mc=mc, loader=loader_text)
+            else:
+                text = alias
             self._version_combo.addItem(text, alias)
         self._version_combo.blockSignals(False)
 
         if self._entries:
-            self._version_hint.setText("共 %d 个已安装版本可选。" % len(self._entries))
+            self._version_hint.setText(
+                t("package.version_count", n=len(self._entries)))
             self._export_btn.setEnabled(True)
         else:
-            self._version_hint.setText("当前没有已安装版本，请先在「启动」页安装一个版本。")
+            self._version_hint.setText(t("package.version_empty"))
             self._export_btn.setEnabled(False)
 
         self._on_format_changed()
@@ -209,7 +255,8 @@ class PackagePage(QWidget):
 
     def _on_format_changed(self) -> None:
         fmt = self._current_format()
-        self._format_hint.setText(_FORMAT_HINTS.get(fmt, ""))
+        hint_key = _FORMAT_HINT_KEYS.get(fmt)
+        self._format_hint.setText(t(hint_key) if hint_key else "")
 
     # ------------------------------------------------------------------ #
     # 打包流程
@@ -218,24 +265,26 @@ class PackagePage(QWidget):
         alias = self._current_alias()
         fmt = self._current_format()
         if not alias:
-            QMessageBox.information(self._host, C.APP_FULL_NAME, "请先选择要导出的版本。")
+            QMessageBox.information(
+                self._host, C.APP_FULL_NAME, t("package.err_no_version"))
             return
         if fmt not in mpe.EXPORT_FORMAT_LABELS:
-            QMessageBox.information(self._host, C.APP_FULL_NAME, "请先选择打包格式。")
+            QMessageBox.information(
+                self._host, C.APP_FULL_NAME, t("package.err_no_format"))
             return
 
         ext = mpe.EXPORT_EXTENSIONS[fmt]
         default_name = game_dirs.sanitize_version_id(alias) + ext
-        filter_text = {
-            mpf.FORMAT_MODRINTH: "Modrinth 整合包 (*.mrpack)",
-            mpf.FORMAT_OFFLINE: "离线完整包 (*.zip)",
-            mpf.FORMAT_MULTIMC: "MultiMC / Prism 整合包 (*.zip)",
-            mpf.FORMAT_CURSEFORGE: "CurseForge 整合包 (*.zip)",
-            mpf.FORMAT_MCBBS: "MCBBS 整合包 (*.zip)",
-        }.get(fmt, "整合包 (*.zip *.mrpack)")
+        filter_key = {
+            mpf.FORMAT_MODRINTH: "package.filter_modrinth",
+            mpf.FORMAT_OFFLINE: "package.filter_offline",
+            mpf.FORMAT_MULTIMC: "package.filter_multimc",
+            mpf.FORMAT_CURSEFORGE: "package.filter_curseforge",
+            mpf.FORMAT_MCBBS: "package.filter_mcbbs",
+        }.get(fmt, "package.filter_any")
         output_path, _ = QFileDialog.getSaveFileName(
-            self._host, "保存整合包",
-            os.path.join(_default_dir(), default_name), filter_text)
+            self._host, t("package.save_title"),
+            os.path.join(_default_dir(), default_name), t(filter_key))
         if not output_path:
             return
         if not output_path.lower().endswith(ext):
@@ -248,8 +297,10 @@ class PackagePage(QWidget):
         worker.failed.connect(self._on_failed)
         self._worker = worker
 
+        phase_labels = [
+            t(_PHASE_LABEL_KEYS[phase]) for phase in mpe.PHASE_LABELS]
         dialog = TaskProgressDialog(
-            "%s 打包中" % alias, list(mpe.PHASE_LABELS.values()), self._host)
+            t("package.packing", alias=alias), phase_labels, self._host)
         self._progress_dialog = dialog
         dialog.cancelRequested.connect(worker.requestInterruption)
         worker.start()
@@ -279,12 +330,25 @@ class PackagePage(QWidget):
             dialog.accept()
 
         lines = [
-            "打包完成：%s" % os.path.basename(result.output_path),
-            "共 %d 个文件，%s。" % (result.file_count, _format_size(result.size_bytes)),
+            t("package.done_title_line",
+              name=os.path.basename(result.output_path)),
+            t("package.done_summary", n=result.file_count,
+              size=_format_size(result.size_bytes)),
         ]
         if result.mapped_mods:
-            lines.append("已匹配 Modrinth 模组 %d 个。" % result.mapped_mods)
-        lines.extend(result.notes)
+            lines.append(t("package.done_mapped", n=result.mapped_mods))
+        for note in result.notes:
+            if note == "note_fallback_mods":
+                sep = t("package.list_separator")
+                names = sep.join(result.fallback_mods[:5])
+                if len(result.fallback_mods) > 5:
+                    names = names + sep + t("package.etc")
+                lines.append(t("package.note_fallback_mods",
+                               n=len(result.fallback_mods), names=names))
+            else:
+                note_key = _NOTE_KEYS.get(note)
+                if note_key:
+                    lines.append(t(note_key))
         QMessageBox.information(self._host, C.APP_FULL_NAME, "\n".join(lines))
 
     def _on_failed(self, reason: str) -> None:
@@ -292,4 +356,30 @@ class PackagePage(QWidget):
         dialog = self._progress_dialog
         if dialog is not None:
             dialog.reject()
-        QMessageBox.warning(self._host, C.APP_FULL_NAME, str(reason))
+        error_key = _EXPORT_ERROR_KEYS.get(reason, "package.err_unexpected")
+        QMessageBox.warning(self._host, C.APP_FULL_NAME, t(error_key))
+
+    def retranslate(self) -> None:
+        """切换语种后重建本页全部文案与下拉标签。"""
+        # 卡片标题与字段标签。
+        self._version_card.set_title(t("package.title_version"))
+        self._version_caption.setText(t("package.version_caption"))
+        self._format_card.set_title(t("package.title_format"))
+        self._format_caption.setText(t("package.format_caption"))
+        self._action_card.set_title(t("package.title_action"))
+        self._export_btn.setText(t("package.export_btn"))
+        self._general_hint.setText(t("package.general_hint"))
+
+        # 格式下拉：保持当前选中，重建标签。
+        current_fmt = self._current_format()
+        self._format_combo.blockSignals(True)
+        self._format_combo.clear()
+        for fmt in mpe.EXPORT_FORMAT_LABELS:
+            self._format_combo.addItem(t(_FORMAT_LABEL_KEYS[fmt]), fmt)
+        fmt_index = self._format_combo.findData(current_fmt)
+        if fmt_index >= 0:
+            self._format_combo.setCurrentIndex(fmt_index)
+        self._format_combo.blockSignals(False)
+
+        # 版本下拉与提示整体重扫回填，末尾会刷新格式说明。
+        self.refresh_versions()

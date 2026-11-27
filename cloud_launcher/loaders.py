@@ -431,12 +431,42 @@ def _extract_installer_version_json(raw: bytes) -> dict:
         return json.loads(archive.read(name).decode("utf-8"))
 
 
+def _latest_fabric_loader(mc: str, should_cancel=None) -> str:
+    """返回某 MC 版本最新稳定 Fabric loader 版本号；列表不可用或无稳定版时返回空串。"""
+    list_templates = (
+        C.FABRIC_LIST_OFFICIAL,
+        C.FABRIC_LIST_MIRROR,
+        C.LEGACYFABRIC_LIST_URL,
+    )
+    for list_tpl in list_templates:
+        list_url = list_tpl.format(mc=mc)
+        try:
+            data = _fetch_json(list_url, should_cancel=should_cancel)
+        except (urllib.error.URLError, urllib.error.HTTPError, OSError, TimeoutError,
+                json.JSONDecodeError, ValueError):
+            continue
+        if not isinstance(data, list) or not data:
+            continue
+        stable = [e for e in data if (e.get("loader") or {}).get("stable")]
+        for entry in stable or data:
+            ver = str((entry.get("loader") or {}).get("version") or "").strip()
+            if ver:
+                return ver
+    return ""
+
+
 def build_fabric_profile(mc: str, loader_version: str,
                          should_cancel=None) -> tuple[dict, str]:
     """拉取 Fabric profile JSON（官方优先，BMCL 镜像兜底），作为合并层返回。
 
     返回 ``(profile, 实际使用的 loader 版本号)``；版本号即所选版本，正常不变。
+    ``loader_version`` 为空时自动选取该 MC 版本最新稳定 loader，避免空版本拼出 404 URL。
     """
+    if not str(loader_version or "").strip():
+        loader_version = _latest_fabric_loader(mc, should_cancel=should_cancel)
+        if not loader_version:
+            raise RuntimeError("无法确定 Fabric loader 版本，请稍后重试。")
+
     endpoints = (
         C.FABRIC_PROFILE_OFFICIAL.format(mc=mc, loader=loader_version),
         C.FABRIC_PROFILE_MIRROR.format(mc=mc, loader=loader_version),

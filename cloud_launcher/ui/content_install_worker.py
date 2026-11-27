@@ -38,8 +38,9 @@ class ContentInstallWorker(QThread):
     failed = Signal(str)
     #: 已解析出目标文件（界面可提前显示文件名 / 版本号）。
     resolved = Signal(object)
-    #: (已下载字节, 总字节)，总字节未知时为 0。
-    progress = Signal(int, int)
+    #: (已下载字节, 总字节)，总字节未知时为 0。用 object 传递，避免 32 位
+    #: Signal(int) 把超过 2.14GB 的字节数截断成负数。
+    progress = Signal(object, object)
     #: (第几次, 总次数)：线路不稳自动重试，界面提示用。
     retrying = Signal(int, int)
     #: 目标目录已有同名文件（界面弹框征询覆盖）。

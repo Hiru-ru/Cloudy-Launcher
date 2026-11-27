@@ -52,6 +52,7 @@ from PySide6.QtWidgets import (
 )
 
 from .. import constants as C
+from ..i18n import t
 from .loader_probe_worker import LoaderProbeWorker
 from .appearance import appearance
 from .frosted_backdrop import paint_frosted_panel
@@ -76,6 +77,13 @@ def _format_release_time(raw: str) -> str:
     if len(date_part) != 3:
         return ""
     return f"{date_part[0]}/{date_part[1]}/{date_part[2]} {parts[1]}"
+
+
+def loader_label(loader_key: str) -> str:
+    """加载器显示名：原版游戏随语言翻译，Forge/NeoForge/Fabric/OptiFine 为英文商标名保留。"""
+    if loader_key == C.LOADER_VANILLA:
+        return t("download.loader_vanilla")
+    return C.LOADER_LABELS.get(loader_key, loader_key)
 
 
 class _VersionRow(QFrame):
@@ -165,6 +173,7 @@ class _LoaderSection(QFrame):
         self._key = loader_key
         self._is_vanilla = is_vanilla
         self._available = True
+        self._probing = True  # 构造 / reset_probing 时为探测态，set_state 回填后 False
         self._group_selected = False
         self._expanded = False
         self._versions: list[dict] = []
@@ -188,7 +197,7 @@ class _LoaderSection(QFrame):
         header_row.addWidget(self._title_label)
         header_row.addStretch(1)
 
-        self._status_label = QLabel(C.LOADER_PROBING_TEXT)
+        self._status_label = QLabel(t("download.detail_probing"))
         self._status_label.setObjectName("loaderCardStatus")
         header_row.addWidget(self._status_label)
 
@@ -259,6 +268,7 @@ class _LoaderSection(QFrame):
         用户在展开列表里点选具体版本后才显示选中的版本号。
         """
         self._available = available
+        self._probing = False
         self.setEnabled(available)
         version = str(detail_version or "").strip()
         self._versions = [dict(item) for item in (versions or [])]
@@ -279,7 +289,7 @@ class _LoaderSection(QFrame):
             self._rebuild_rows()
         else:
             # 第三方加载器：默认可用但未选版本，显示「无」，不选中
-            self._status_label.setText("无")
+            self._status_label.setText(t("download.detail_none"))
             self._status_label.setProperty("unavailable", False)
             self._selected_version = ""  # 不自动预选，等用户展开选
             self.set_group_selected(False)
@@ -289,8 +299,9 @@ class _LoaderSection(QFrame):
     def reset_probing(self) -> None:
         """重新进入版本 / 重启探测：回到探测中待回填态、收起展开区。"""
         self._available = True
+        self._probing = True
         self.setEnabled(True)
-        self._status_label.setText(C.LOADER_PROBING_TEXT)
+        self._status_label.setText(t("download.detail_probing"))
         self._status_label.setProperty("unavailable", False)
         self._selected_version = ""
         self._versions = []
@@ -417,11 +428,12 @@ class _LoaderSection(QFrame):
 
         if self._count_label is not None:
             total = len(self._versions)
-            self._count_label.setText(f"全部版本（{total}）" if total else "")
+            self._count_label.setText(
+                t("download.detail_all_versions", total=total) if total else "")
 
         # 加载器列表最上面加一个「无」选项，选错了可以直接退回去
         if not self._is_vanilla:
-            none_row = _VersionRow("无", "", self._rows_host)
+            none_row = _VersionRow(t("download.detail_none"), "", self._rows_host)
             none_row.chosen.connect(lambda _: self.versionChosen.emit(self._key, ""))
             none_row.set_selected(self._selected_version == "")
             self._rows_layout.addWidget(none_row)
@@ -443,6 +455,22 @@ class _LoaderSection(QFrame):
         self._status_label.style().unpolish(self._status_label)
         self._status_label.style().polish(self._status_label)
         self.update()
+
+    def retranslate(self) -> None:
+        """语言切换：刷新标题、状态文本与候选行。"""
+        self._title_label.setText(loader_label(self._key))
+        if self._probing:
+            self._status_label.setText(t("download.detail_probing"))
+        elif not self._available:
+            self._status_label.setText(t("download.detail_unavailable"))
+        elif self._is_vanilla:
+            # 原版分组只显示版本号，无需翻译
+            self._status_label.setText(self._selected_version or "")
+        elif not self._selected_version:
+            self._status_label.setText(t("download.detail_none"))
+        else:
+            self._status_label.setText(self._selected_version)
+        self._rebuild_rows()
 
 
 class VersionDetailView(QWidget):
@@ -479,7 +507,7 @@ class VersionDetailView(QWidget):
 
         self._alias_input = QLineEdit()
         self._alias_input.setObjectName("detailAliasInput")
-        self._alias_input.setPlaceholderText("输入版本别名")
+        self._alias_input.setPlaceholderText(t("download.detail_alias_placeholder"))
         self._alias_input.setFixedHeight(40)
         header.addWidget(self._alias_input, 1)
         root.addLayout(header)
@@ -504,7 +532,7 @@ class VersionDetailView(QWidget):
         self._cards: dict[str, _LoaderSection] = {}
         # 原版分组固定在最前、始终可用、默认选中、不可展开。
         vanilla_section = _LoaderSection(
-            C.LOADER_VANILLA, C.LOADER_LABELS[C.LOADER_VANILLA],
+            C.LOADER_VANILLA, loader_label(C.LOADER_VANILLA),
             is_vanilla=True, parent=self,
         )
         vanilla_section.set_state(True, "", detail_version="")
@@ -514,7 +542,7 @@ class VersionDetailView(QWidget):
 
         for loader_key in C.LOADER_CARD_ORDER:
             section = _LoaderSection(
-                loader_key, C.LOADER_LABELS[loader_key], parent=self,
+                loader_key, loader_label(loader_key), parent=self,
             )
             section.headerClicked.connect(self._on_section_header_clicked)
             section.versionChosen.connect(self._on_version_chosen)
@@ -529,7 +557,7 @@ class VersionDetailView(QWidget):
         bottom_row = QHBoxLayout()
         bottom_row.setContentsMargins(0, 0, 0, 0)
         bottom_row.addStretch(1)
-        self._start_button = QPushButton(C.DETAIL_START_DOWNLOAD_TEXT)
+        self._start_button = QPushButton(t("download.detail_start"))
         self._start_button.setObjectName("detailStartDownloadBtn")
         self._start_button.setFixedHeight(44)
         self._start_button.setMinimumWidth(220)
@@ -607,7 +635,8 @@ class VersionDetailView(QWidget):
             self._loader_version[loader_key] = version
             section.set_state(
                 available,
-                C.LOADER_AVAILABLE_TEXT if available else C.LOADER_UNAVAILABLE_TEXT,
+                t("download.detail_available") if available
+                else t("download.detail_unavailable"),
                 detail_version=version,
                 versions=versions,
             )
@@ -623,7 +652,7 @@ class VersionDetailView(QWidget):
         # 探测整体失败：四张第三方分组按不可用兜底，原版仍可选。
         for loader_key in C.LOADER_CARD_ORDER:
             section = self._cards[loader_key]
-            section.set_state(False, C.LOADER_UNAVAILABLE_TEXT)
+            section.set_state(False, t("download.detail_unavailable"))
         self._cards[C.LOADER_VANILLA].set_state(True, "", detail_version=self._mc_version)
 
     # ------------------------------------------------------------------ #
@@ -670,7 +699,7 @@ class VersionDetailView(QWidget):
             # 选了「无」：切回原版
             self._select_loader(C.LOADER_VANILLA, "")
             section.highlight_version("")
-            section._status_label.setText("无")
+            section._status_label.setText(t("download.detail_none"))
             section._status_label.style().unpolish(section._status_label)
             section._status_label.style().polish(section._status_label)
             return
@@ -687,3 +716,8 @@ class VersionDetailView(QWidget):
         self.startDownloadRequested.emit(
             self._mc_version, alias, self._selected_loader, loader_version
         )
+
+    def retranslate(self) -> None:
+        """语言切换：刷新别名占位与开始按钮；各分组 retranslate 由 findChildren 自动调用。"""
+        self._alias_input.setPlaceholderText(t("download.detail_alias_placeholder"))
+        self._start_button.setText(t("download.detail_start"))

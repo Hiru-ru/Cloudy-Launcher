@@ -73,8 +73,9 @@ class ModpackInstallWorker(QThread):
     """跑整合包安装；阶段、进度、成功、失败分别以信号回传。"""
 
     phaseChanged = Signal(int, str)
-    #: (总进度%, 已下载字节, 总字节, 速度B/s, 剩余文件数)。
-    progress = Signal(float, int, int, float, int)
+    #: (总进度%, 已下载字节, 总字节, 速度B/s, 剩余文件数)。字节参数用 object 传递，
+    #: 避免 32 位 Signal(int) 把大文件字节数截断成负数。
+    progress = Signal(float, object, object, float, object)
     succeeded = Signal(object)
     failed = Signal(str)
 
@@ -112,8 +113,9 @@ class LocalModpackInstallWorker(QThread):
     """本地整合包（全局拖拽）安装线程；阶段、进度、成功、失败信号与在线 worker 一致。"""
 
     phaseChanged = Signal(int, str)
-    #: (总进度%, 已下载字节, 总字节, 速度B/s, 剩余文件数)。
-    progress = Signal(float, int, int, float, int)
+    #: (总进度%, 已下载字节, 总字节, 速度B/s, 剩余文件数)。字节参数用 object 传递，
+    #: 避免 32 位 Signal(int) 把大文件字节数截断成负数。
+    progress = Signal(float, object, object, float, object)
     succeeded = Signal(object)
     failed = Signal(str)
 

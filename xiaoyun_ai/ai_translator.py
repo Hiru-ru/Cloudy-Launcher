@@ -42,23 +42,42 @@ _KNOWN_FIX = {
     "硝酸钠": "Sodium",
 }
 
-# 译文校验：必须含 CJK；不得有三叠乱码（如“牙牙牙”）；不得残留连续英文单词链。
+# 译文校验：必须含 CJK；不得有三叠乱码（如“牙牙牙”）；英文专名不得喧宾夺主。
 _CJK_RE = re.compile(r"[一-鿿]")
+_CJK_CHAR_RE = re.compile(r"[一-鿿]")
 _TRIPLE_RE = re.compile(r"(.)\1\1")
-_EN_CHAIN_RE = re.compile(r"[A-Za-z]{2,}(?:\s+[A-Za-z]{2,})+")
+# 英文单词（允许内部撇号/连字符，如 M'GON、Tinker's），用于衡量英文占比。
+_EN_WORD_RE = re.compile(r"[A-Za-z][A-Za-z'\-]*")
+# 可信译文的英文占比上限：中文主体里夹带的英文专名（书名/API 名，常被 § 格式代码
+# 包裹）单词数不会超过「中文字数的 1.5 倍 + 2」；超过则判定模型偷懒、整段未翻译。
+_EN_WORD_RATIO = 1.5
+_EN_WORD_MARGIN = 2
 
 
 def is_valid_output(out: str) -> bool:
-    """判断译文是否为可信中文：含 CJK、无三叠乱码、无成串未翻译英文。"""
+    """判断译文是否为可信中文。
+
+    要求含 CJK、无三叠乱码，且英文单词数没有明显超过中文字数。这样既能拦住「整句
+    英文没翻译」，又不会把「中文译文里合理保留的英文专名」（如 Fantastic Foundry、
+    Puny Smelting 这类被 § 包裹的书名）误判为失败。
+    """
     if not out:
         return False
     if not _CJK_RE.search(out):
         return False
     if _TRIPLE_RE.search(out):
         return False
-    if _EN_CHAIN_RE.search(out):
+    cjk_count = len(_CJK_CHAR_RE.findall(out))
+    en_words = len(_EN_WORD_RE.findall(out))
+    if en_words > cjk_count * _EN_WORD_RATIO + _EN_WORD_MARGIN:
         return False
     return True
+
+
+def _estimate_n_predict(text: str) -> int:
+    """按英文词数估算输出 token：手册长段落需要比固定 120 更大的上限。"""
+    words = max(1, len(text.split()))
+    return max(C.DEFAULT_N_PREDICT, min(512, words * 3))
 
 
 def clean_output(content: str) -> str:
@@ -99,7 +118,7 @@ class Translator:
     def _request(self, text: str, temp: float, timeout: float) -> str:
         body = json.dumps({
             "prompt": self._build_prompt(text),
-            "n_predict": C.DEFAULT_N_PREDICT,
+            "n_predict": _estimate_n_predict(text),
             "temperature": temp,
             "samplers": ["temp"],
             "stop": C.STOP_SEQUENCES,

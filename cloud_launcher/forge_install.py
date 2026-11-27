@@ -67,6 +67,48 @@ def installer_local_path(alias: str, mc: str, forge_version: str) -> str:
     )
 
 
+# installer 内自带 maven 工件的目录前缀（官方安装器把远程 maven 不存在的本地工件放这里）。
+_BUNDLED_MAVEN_PREFIX = "maven/"
+
+
+def install_bundled_maven_artifacts(installer_path: str, libraries_root: str,
+                                    log=print) -> list[str]:
+    """把 installer 内 ``maven/`` 自带的本地工件按 Maven 路径安装到版本 libraries。
+
+    Forge 会把远程 maven 上不存在的工件（如老版本 ``-universal``、自包含容器 Jar）直接打进
+    installer 的 ``maven/`` 目录；官方安装器在跑处理器前会先把这些条目复制到 libraries。
+    漏掉这一步会出现「安装看似成功、启动时报 Missing forge / 找不到 universal」。
+    所有目标路径做目录内校验，防止压缩条目写出 libraries（zip slip）；已存在且大小一致的
+    条目跳过，支持中断后重复执行。返回本次实际安装的相对路径列表。
+    """
+    root = os.path.normpath(libraries_root)
+    installed: list[str] = []
+    with zipfile.ZipFile(installer_path) as archive:
+        for name in archive.namelist():
+            if not name.startswith(_BUNDLED_MAVEN_PREFIX) or name.endswith("/"):
+                continue
+            rel = name[len(_BUNDLED_MAVEN_PREFIX):]
+            target = os.path.normpath(
+                os.path.join(root, rel.replace("/", os.sep)))
+            if target != root and not target.startswith(root + os.sep):
+                raise RuntimeError(f"installer 自带工件路径越界：{rel}")
+            info = archive.getinfo(name)
+            if os.path.isfile(target) and os.path.getsize(target) == info.file_size:
+                continue
+            parent = os.path.dirname(target)
+            if parent:
+                os.makedirs(parent, exist_ok=True)
+            with archive.open(info) as src, open(target, "wb") as out:
+                while True:
+                    block = src.read(C.DOWNLOAD_CHUNK_SIZE)
+                    if not block:
+                        break
+                    out.write(block)
+            installed.append(rel)
+            log(f"[forge] 安装自带工件 {rel}")
+    return installed
+
+
 def count_client_processors(alias: str, mc: str, forge_version: str) -> int | None:
     """读已落盘 installer 的 install_profile，返回 client 侧处理器数量；不可用返回 None。"""
     path = installer_local_path(alias, mc, forge_version)
@@ -202,6 +244,10 @@ def run_forge_install(mc: str, forge_version: str, alias: str, java_path: str,
             installer_zip.read("install_profile.json").decode("utf-8")
         )
         installer_entries = set(installer_zip.namelist())
+
+    # 先把 installer 内 maven/ 自带的本地工件（universal / 容器 Jar，远程 maven 不存在）
+    # 安装到 libraries，再解析并运行处理器；漏掉这一步会在启动时 Missing forge。
+    install_bundled_maven_artifacts(installer_path, libraries_root, log)
 
     # ---- 2. 解析 client 侧要跑的处理器，并收集所需 maven 坐标 ----
     processors = [

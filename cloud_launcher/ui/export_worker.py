@@ -27,16 +27,16 @@ from __future__ import annotations
 
 from PySide6.QtCore import QThread, Signal
 
-from ..modpack_export import export_instance
-from ..modpack_install import ModpackError
+from ..modpack_export import ExportError, export_instance
 
 
 class ExportPackWorker(QThread):
     """把已安装实例按所选格式打包成整合包压缩包；信号回传阶段与进度。"""
 
     phaseChanged = Signal(int, str)
-    #: (总进度%, 已写字节, 总字节, 速度B/s, 剩余文件数)。
-    progress = Signal(float, int, int, float, int)
+    #: (总进度%, 已写字节, 总字节, 速度B/s, 剩余文件数)。字节参数用 object 传递，
+    #: 避免 32 位 Signal(int) 把大文件字节数截断成负数。
+    progress = Signal(float, object, object, float, object)
     succeeded = Signal(object)
     failed = Signal(str)
 
@@ -59,15 +59,15 @@ class ExportPackWorker(QThread):
                 on_progress=lambda pct, done, total, speed, remaining: (
                     self.progress.emit(pct, done, total, speed, remaining)),
             )
-        except ModpackError as exc:
+        except ExportError as exc:
             if not self.isInterruptionRequested():
-                self.failed.emit(str(exc))
+                self.failed.emit(exc.code)
             return
         except InterruptedError:
             return
-        except Exception as exc:  # noqa: BLE001 兜底，避免线程静默退出
+        except Exception:  # noqa: BLE001 兜底，避免线程静默退出
             if not self.isInterruptionRequested():
-                self.failed.emit(f"打包失败：{exc}")
+                self.failed.emit("unexpected")
             return
         if self.isInterruptionRequested():
             return

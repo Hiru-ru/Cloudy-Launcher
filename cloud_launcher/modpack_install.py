@@ -48,6 +48,7 @@ import zipfile
 from . import constants as C
 from . import forge_install, game_dirs, java_runtime, loaders, version_profile
 from . import modpack_format as mpf
+from . import mirror_source
 from .download_engine import (
     DownloadTask,
     ProgressTracker,
@@ -91,11 +92,9 @@ def _ua_header() -> dict:
 # 版本列表（供界面先选版本）
 # --------------------------------------------------------------------------- #
 def _request_json(url: str, should_cancel=None) -> list:
-    if callable(should_cancel) and should_cancel():
-        raise InterruptedError("已取消")
-    req = urllib.request.Request(url, headers=_ua_header())
-    with urllib.request.urlopen(req, timeout=VERSION_TIMEOUT) as resp:
-        data = json.loads(resp.read().decode("utf-8"))
+    # 官方 api.modrinth.com 连不上时，fetch_json 自动切 MCIM 镜像。
+    data = mirror_source.fetch_json(
+        url, _ua_header(), VERSION_TIMEOUT, should_cancel)
     if not isinstance(data, list):
         raise ModpackError("整合包版本接口返回格式异常")
     return data

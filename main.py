@@ -38,9 +38,12 @@ from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QApplication
 
 from cloud_launcher import constants
+from cloud_launcher import global_errors
 from cloud_launcher.config_store import ConfigStore
 from cloud_launcher.resources import resource_path
+from cloud_launcher.ui.input_context_menu import InputContextMenuFilter
 from cloud_launcher.ui.main_window import MainWindow
+from cloud_launcher.ui.qt_locale import install_chinese_translation
 from cloud_launcher.ui.theme import global_stylesheet
 
 
@@ -50,14 +53,24 @@ def main() -> int:
     app.setApplicationDisplayName(constants.APP_DISPLAY_NAME)
     app.setOrganizationName("CloudLauncher")
 
+    # 先安装 Qt 简体中文翻译：标准对话框按钮（是/否/确定/取消等）一律显示中文。
+    install_chinese_translation(app)
+
     icon = QIcon(resource_path("app_icon.ico"))
     app.setWindowIcon(icon)
 
     app.setStyleSheet(global_stylesheet())
 
+    # 输入控件右键菜单中文化：应用级事件过滤器，覆盖所有窗口与输入控件。
+    app.installEventFilter(InputContextMenuFilter(app))
+
     config = ConfigStore()
     window = MainWindow(config)
     window.show()
+
+    # 全局未捕获异常收敛：写崩溃日志 + 跟随语种的提示对话框。
+    global_errors.install_exception_hook(lambda: window)
+
     return app.exec()
 
 
